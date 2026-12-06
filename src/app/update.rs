@@ -4,10 +4,14 @@ use std::time::Duration;
 use iced::{Subscription, Task, keyboard::Modifiers};
 
 use crate::domain::date::shift_month;
-use crate::domain::validation::{find_conflicts, validate_teacher_draft, validation_message};
+use crate::domain::validation::{
+    find_conflicts, validate_position_draft, validate_teacher_draft, validation_message,
+};
 
 use super::App;
-use super::message::{Message, SlotFormMessage, SubjectFormMessage, TeacherFormMessage};
+use super::message::{
+    Message, PositionFormMessage, SlotFormMessage, SubjectFormMessage, TeacherFormMessage,
+};
 use super::state::{CalendarView, Modal, Screen, TimeField};
 
 impl App {
@@ -56,6 +60,17 @@ impl App {
             Message::ShowSubjects => {
                 self.screen = Screen::Subjects;
                 self.modal = None;
+            }
+            Message::ShowPositions => {
+                self.screen = Screen::Positions;
+                self.modal = None;
+            }
+            Message::ShowWorkload => {
+                self.screen = Screen::Workload;
+                self.modal = None;
+            }
+            Message::SetWorkloadYear(year) => {
+                self.workload_year = year.clamp(1900, 2200);
             }
             Message::FilterSelected(filter) => {
                 self.filter = filter.id;
@@ -107,6 +122,18 @@ impl App {
             Message::DeleteSubject(id) => {
                 self.delete_subject(id);
             }
+            Message::OpenNewPosition => {
+                self.open_new_position();
+            }
+            Message::EditPosition(id) => {
+                self.open_position(id);
+            }
+            Message::AskDeletePosition(id) => {
+                self.ask_delete_position(id);
+            }
+            Message::DeletePosition(id) => {
+                self.delete_position(id);
+            }
             Message::CloseModal => {
                 self.modal = None;
             }
@@ -127,6 +154,9 @@ impl App {
             }
             Message::SubjectForm(form_message) => {
                 self.update_subject_form(form_message);
+            }
+            Message::PositionForm(form_message) => {
+                self.update_position_form(form_message);
             }
             Message::RetryStartup => {
                 self.retry_boot();
@@ -294,7 +324,12 @@ impl App {
             }
         };
 
-        let conflicts = find_conflicts(&candidate, &self.slots, &self.teachers);
+        let conflicts = find_conflicts(
+            &candidate,
+            &self.slots,
+            &self.teachers,
+            chrono::Local::now().date_naive(),
+        );
 
         if !conflicts.is_empty() {
             let mut message = String::from("Нельзя сохранить слот:\n");
@@ -367,7 +402,12 @@ impl App {
             }
         };
 
-        let conflicts = find_conflicts(&candidate, &self.slots, &self.teachers);
+        let conflicts = find_conflicts(
+            &candidate,
+            &self.slots,
+            &self.teachers,
+            chrono::Local::now().date_naive(),
+        );
 
         if !conflicts.is_empty() {
             let mut message = String::from("Не удалось переместить слот:\n");
@@ -450,6 +490,18 @@ impl App {
                 editor.note = value;
                 editor.error = None;
             }
+            TeacherFormMessage::Position(choice) => {
+                editor.position_id = choice.id;
+                editor.error = None;
+            }
+            TeacherFormMessage::Rate(value) => {
+                editor.rate = value;
+                editor.error = None;
+            }
+            TeacherFormMessage::PlanningEnd(value) => {
+                editor.planning_end = value;
+                editor.error = None;
+            }
             TeacherFormMessage::Color(color) => {
                 editor.color = color;
                 editor.error = None;
@@ -478,7 +530,7 @@ impl App {
         };
 
         let draft = App::teacher_draft(&editor);
-        let validated = match validate_teacher_draft(&draft, &self.subjects) {
+        let validated = match validate_teacher_draft(&draft, &self.subjects, &self.positions) {
             Ok(teacher) => teacher,
             Err(errors) => {
                 editor.error = Some(validation_message(&errors));
@@ -626,6 +678,114 @@ impl App {
         }
     }
 
+    fn update_position_form(&mut self, message: PositionFormMessage) {
+        let Some(Modal::Position(editor)) = &mut self.modal else {
+            return;
+        };
+
+        match message {
+            PositionFormMessage::Name(value) => {
+                editor.name = value;
+                editor.error = None;
+            }
+            PositionFormMessage::AnnualHours(value) => {
+                editor.annual_hours = value;
+                editor.error = None;
+            }
+            PositionFormMessage::Save => {
+                self.save_position();
+            }
+            PositionFormMessage::Cancel => {
+                self.modal = None;
+            }
+            PositionFormMessage::RequestDelete => {
+                editor.confirm_delete = true;
+            }
+            PositionFormMessage::ConfirmDelete => {
+                self.delete_current_position();
+            }
+            PositionFormMessage::CancelDelete => {
+                editor.confirm_delete = false;
+            }
+        }
+    }
+
+    fn save_position(&mut self) {
+        let Some(Modal::Position(mut editor)) = self.modal.take() else {
+            return;
+        };
+
+        let validated = match validate_position_draft(&App::position_draft(&editor)) {
+            Ok(position) => position,
+            Err(errors) => {
+                editor.error = Some(validation_message(&errors));
+                self.modal = Some(Modal::Position(editor));
+                return;
+            }
+        };
+
+        if self.position_name_exists(&validated.name, validated.id) {
+            editor.error = Some("Должность с таким названием уже существует".to_string());
+            self.modal = Some(Modal::Position(editor));
+            return;
+        }
+
+        let Some(database) = self.db.as_mut() else {
+            editor.error = Some("База данных недоступна".to_string());
+            self.modal = Some(Modal::Position(editor));
+            return;
+        };
+
+        match database.save_position(&validated) {
+            Ok(_) => {
+                self.modal = None;
+
+                if let Err(error) = self.reload() {
+                    self.set_banner(error);
+                }
+            }
+            Err(error) => {
+                editor.error = Some(error.to_string());
+                self.modal = Some(Modal::Position(editor));
+            }
+        }
+    }
+
+    fn delete_current_position(&mut self) {
+        let id = match &self.modal {
+            Some(Modal::Position(editor)) => editor.id,
+            _ => return,
+        };
+
+        let Some(id) = id else {
+            self.modal = None;
+            return;
+        };
+
+        self.delete_position(id);
+    }
+
+    fn delete_position(&mut self, id: i64) {
+        let Some(database) = self.db.as_mut() else {
+            self.set_banner("База данных недоступна");
+            return;
+        };
+
+        match database.delete_position(id) {
+            Ok(()) => {
+                self.modal = None;
+
+                if let Err(error) = self.reload() {
+                    self.set_banner(error);
+                }
+            }
+            Err(error) => {
+                self.set_banner(error.to_string());
+                self.modal = None;
+            }
+        }
+    }
+
     fn delete_teacher(&mut self, id: i64) {
         let Some(database) = self.db.as_mut() else {
             self.set_banner("База данных недоступна");
@@ -694,7 +854,7 @@ mod tests {
     use crate::app::state::{CalendarView, Modal};
     use crate::db::Database;
     use crate::domain::model::Weekday;
-    use crate::domain::validation::{ValidatedSubject, ValidatedTeacher};
+    use crate::domain::validation::{ValidatedPosition, ValidatedSubject, ValidatedTeacher};
 
     fn app() -> App {
         App::with_database(
@@ -717,11 +877,24 @@ mod tests {
             id: None,
             name: name.to_string(),
             subject_ids: Vec::new(),
+            position_id: None,
+            rate_bp: 10_000,
+            planning_end_date: None,
             note: String::new(),
             color: "#2563EB".to_string(),
         };
 
         app.db.as_mut().unwrap().save_teacher(&teacher).unwrap()
+    }
+
+    fn add_position(app: &mut App, name: &str, annual_hours: u32) -> i64 {
+        let position = ValidatedPosition {
+            id: None,
+            name: name.to_string(),
+            annual_hours,
+        };
+
+        app.db.as_mut().unwrap().save_position(&position).unwrap()
     }
 
     #[test]
@@ -1066,6 +1239,106 @@ mod tests {
             app.teacher_subject_names(&app.teachers[0]),
             vec!["Математика", "Физика"]
         );
+    }
+
+    #[test]
+    fn teacher_form_saves_position_rate_and_planning_end() {
+        let mut app = app();
+        let position_id = add_position(&mut app, "Преподаватель", 720);
+        app.reload().unwrap();
+
+        app.update(Message::OpenNewTeacher);
+        app.update(Message::TeacherForm(TeacherFormMessage::Name(
+            "Иванов".into(),
+        )));
+        app.update(Message::TeacherForm(TeacherFormMessage::Position(
+            crate::app::PositionChoice {
+                id: Some(position_id),
+                label: "Преподаватель".into(),
+            },
+        )));
+        app.update(Message::TeacherForm(TeacherFormMessage::Rate("0,5".into())));
+        app.update(Message::TeacherForm(TeacherFormMessage::PlanningEnd(
+            "31.12.2026".into(),
+        )));
+        app.update(Message::TeacherForm(TeacherFormMessage::Save));
+
+        assert_eq!(app.teachers.len(), 1);
+        assert_eq!(app.teachers[0].position_id, Some(position_id));
+        assert_eq!(app.teachers[0].rate_bp, 5_000);
+        assert_eq!(
+            app.teachers[0].planning_end_date,
+            Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap())
+        );
+
+        let workload = app.teacher_workload(&app.teachers[0]);
+        assert_eq!(workload.target_minutes, Some(21_600));
+    }
+
+    #[test]
+    fn teacher_form_rejects_invalid_rate_and_date() {
+        let mut app = app();
+        app.update(Message::OpenNewTeacher);
+        app.update(Message::TeacherForm(TeacherFormMessage::Name(
+            "Иванов".into(),
+        )));
+        app.update(Message::TeacherForm(TeacherFormMessage::Rate("0".into())));
+        app.update(Message::TeacherForm(TeacherFormMessage::PlanningEnd(
+            "31.13.2026".into(),
+        )));
+        app.update(Message::TeacherForm(TeacherFormMessage::Save));
+
+        assert!(app.teachers.is_empty());
+        let Some(Modal::Teacher(editor)) = &app.modal else {
+            panic!("teacher modal expected");
+        };
+        let error = editor.error.as_deref().unwrap_or_default();
+        assert!(error.contains("Ставка"));
+        assert!(error.contains("Конец планирования"));
+    }
+
+    #[test]
+    fn position_crud_through_forms() {
+        let mut app = app();
+        app.update(Message::OpenNewPosition);
+        app.update(Message::PositionForm(
+            crate::app::PositionFormMessage::Name("Доцент".into()),
+        ));
+        app.update(Message::PositionForm(
+            crate::app::PositionFormMessage::AnnualHours("720".into()),
+        ));
+        app.update(Message::PositionForm(crate::app::PositionFormMessage::Save));
+
+        assert_eq!(app.positions.len(), 1);
+        assert_eq!(app.positions[0].annual_hours, 720);
+
+        app.update(Message::OpenNewPosition);
+        app.update(Message::PositionForm(
+            crate::app::PositionFormMessage::Name("доцент".into()),
+        ));
+        app.update(Message::PositionForm(
+            crate::app::PositionFormMessage::AnnualHours("720".into()),
+        ));
+        app.update(Message::PositionForm(crate::app::PositionFormMessage::Save));
+        assert_eq!(app.positions.len(), 1);
+        assert!(matches!(app.modal, Some(Modal::Position(_))));
+
+        let id = app.positions[0].id;
+        app.update(Message::DeletePosition(id));
+        assert!(app.positions.is_empty());
+    }
+
+    #[test]
+    fn workload_year_is_clamped() {
+        let mut app = app();
+        app.update(Message::SetWorkloadYear(2030));
+        assert_eq!(app.workload_year, 2030);
+
+        app.update(Message::SetWorkloadYear(1000));
+        assert_eq!(app.workload_year, 1900);
+
+        app.update(Message::SetWorkloadYear(3000));
+        assert_eq!(app.workload_year, 2200);
     }
 
     #[test]

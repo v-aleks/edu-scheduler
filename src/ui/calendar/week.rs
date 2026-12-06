@@ -10,6 +10,7 @@ use iced::{Border, Color, Element, Fill, Point, Rectangle, Renderer, Size, Theme
 use crate::app::{App, Message};
 use crate::domain::model::{Slot, Teacher, Weekday};
 use crate::domain::validation::format_time;
+use crate::domain::workload::{active_teacher_ids, slot_visible_on};
 use crate::ui::calendar::week_layout;
 use crate::ui::theme;
 
@@ -51,9 +52,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
 }
 
 fn visible_range(app: &App) -> (u16, u16) {
-    let filtered = app.slots.iter().filter(|slot| match app.filter {
-        Some(teacher_id) => slot.has_teacher(teacher_id),
-        None => true,
+    let week = app.week();
+    let filtered = app.slots.iter().filter(|slot| {
+        let date = week[slot.weekday.index()];
+        slot_visible_on(slot, date, &app.teachers, app.filter)
     });
 
     week_layout::visible_range(filtered)
@@ -137,16 +139,20 @@ impl WeekCanvas<'_> {
     fn visible_slots(&self) -> Vec<&Slot> {
         self.slots
             .iter()
-            .filter(|slot| match self.filter {
-                Some(teacher_id) => slot.has_teacher(teacher_id),
-                None => true,
+            .filter(|slot| {
+                let date = self.week[slot.weekday.index()];
+                slot_visible_on(slot, date, self.teachers, self.filter)
             })
             .collect()
     }
 
+    fn slot_date(&self, slot: &Slot) -> NaiveDate {
+        self.week[slot.weekday.index()]
+    }
+
     fn teacher_names(&self, slot: &Slot) -> String {
-        let names: Vec<&str> = slot
-            .teacher_ids
+        let date = self.slot_date(slot);
+        let names: Vec<&str> = active_teacher_ids(slot, date, self.teachers)
             .iter()
             .filter_map(|teacher_id| {
                 self.teachers
@@ -557,8 +563,8 @@ fn draw_slot(frame: &mut Frame, slot: &Slot, rect: Rectangle, canvas: &WeekCanva
         canvas::Stroke::default().with_color(border).with_width(1.0),
     );
 
-    let accent_colors: Vec<iced::Color> = slot
-        .teacher_ids
+    let date = canvas.slot_date(slot);
+    let accent_colors: Vec<iced::Color> = active_teacher_ids(slot, date, canvas.teachers)
         .iter()
         .filter_map(|teacher_id| {
             canvas

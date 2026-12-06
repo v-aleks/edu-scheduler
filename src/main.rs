@@ -1,6 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use chrono::Local;
 use edu_scheduler::app::App;
+use edu_scheduler::db::{Database, seed_demo};
 use edu_scheduler::ui;
 use iced::font::{Family, Weight};
 use iced::window;
@@ -14,6 +16,7 @@ fn main() -> iced::Result {
         db_path,
         screenshot_path,
         exit,
+        seed_demo,
     } = match Options::parse() {
         Ok(options) => options,
         Err(message) => {
@@ -21,6 +24,15 @@ fn main() -> iced::Result {
             std::process::exit(2);
         }
     };
+
+    if seed_demo {
+        if let Err(message) = seed_database(&db_path) {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+
+        return Ok(());
+    }
 
     if exit {
         return Ok(());
@@ -57,6 +69,7 @@ struct Options {
     db_path: PathBuf,
     screenshot_path: Option<PathBuf>,
     exit: bool,
+    seed_demo: bool,
 }
 
 impl Options {
@@ -67,6 +80,7 @@ impl Options {
         let mut screenshot_path = std::env::var_os("EDU_SCREENSHOT").map(PathBuf::from);
         let mut arguments = std::env::args().skip(1);
         let mut exit = false;
+        let mut seed_demo = false;
 
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
@@ -98,6 +112,9 @@ impl Options {
                 other if other.starts_with("--screenshot=") => {
                     screenshot_path = Some(PathBuf::from(&other["--screenshot=".len()..]));
                 }
+                "--seed-demo" => {
+                    seed_demo = true;
+                }
                 other => {
                     return Err(format!(
                         "Неизвестный аргумент: {other}. Используйте --help."
@@ -110,8 +127,34 @@ impl Options {
             db_path,
             screenshot_path,
             exit,
+            seed_demo,
         })
     }
+}
+
+fn seed_database(path: &Path) -> Result<(), String> {
+    let mut database = Database::open(path).map_err(|error| error.to_string())?;
+
+    let report =
+        seed_demo(&mut database, Local::now().date_naive()).map_err(|error| error.to_string())?;
+
+    if report.is_empty() {
+        println!(
+            "База {} уже содержит все тестовые данные — изменений нет.",
+            path.display()
+        );
+    } else {
+        println!(
+            "Тестовые данные добавлены в {}\nдолжностей: {}, предметов: {}, преподавателей: {}, слотов: {}",
+            path.display(),
+            report.positions,
+            report.subjects,
+            report.teachers,
+            report.slots
+        );
+    }
+
+    Ok(())
 }
 
 fn default_db_path() -> PathBuf {
@@ -132,10 +175,11 @@ fn print_help() {
     println!(
         "{APP_NAME} — офлайн-расписание преподавателей\n\
          \n\
-         Использование: edu-scheduler [--db <путь>] [--screenshot <путь>]\n\
+         Использование: edu-scheduler [--db <путь>] [--screenshot <путь>] [--seed-demo]\n\
          \n\
          --db <путь>          путь к файлу SQLite (по умолчанию в каталоге данных)\n\
          --screenshot <путь>  сохранить скриншот окна в PNG и выйти\n\
+         --seed-demo          заполнить пустую БД тестовыми данными и выйти\n\
          --help, -h           показать эту справку\n\
          --version, -V        показать версию\n\
          \n\

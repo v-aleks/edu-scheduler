@@ -1,8 +1,9 @@
-use chrono::Datelike;
+use chrono::{Datelike, NaiveDate};
 
 pub type TeacherId = i64;
 pub type SlotId = i64;
 pub type SubjectId = i64;
+pub type PositionId = i64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
@@ -13,10 +14,22 @@ pub struct Subject {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    pub id: PositionId,
+    pub name: String,
+    pub annual_hours: u32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Teacher {
     pub id: TeacherId,
     pub name: String,
     pub subject_ids: Vec<SubjectId>,
+    pub position_id: Option<PositionId>,
+    pub rate_bp: u32,
+    pub planning_end_date: Option<NaiveDate>,
     pub note: String,
     pub color: String,
     pub created_at: String,
@@ -31,6 +44,10 @@ impl Teacher {
         } else {
             trimmed
         }
+    }
+
+    pub fn is_active_on(&self, date: NaiveDate) -> bool {
+        self.planning_end_date.is_none_or(|end| date <= end)
     }
 }
 
@@ -241,6 +258,9 @@ mod tests {
             id: 1,
             name: "Иванов".to_string(),
             subject_ids: vec![3, 1],
+            position_id: None,
+            rate_bp: 10000,
+            planning_end_date: None,
             note: String::new(),
             color: "#2563EB".to_string(),
             created_at: String::new(),

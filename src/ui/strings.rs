@@ -3,10 +3,13 @@
 pub const CALENDAR: &str = "Расписание";
 pub const TEACHERS: &str = "Преподаватели";
 pub const SUBJECTS: &str = "Предметы";
+pub const POSITIONS: &str = "Должности";
+pub const WORKLOAD: &str = "Нагрузка";
 pub const TODAY: &str = "Сегодня";
 pub const ADD_SLOT: &str = "+ Слот";
 pub const ADD_TEACHER: &str = "+ Преподаватель";
 pub const ADD_SUBJECT: &str = "+ Предмет";
+pub const ADD_POSITION: &str = "+ Должность";
 pub const BACK_TO_CALENDAR: &str = "← Календарь";
 pub const SAVE: &str = "Сохранить";
 pub const CANCEL: &str = "Отмена";

@@ -8,6 +8,7 @@ use crate::app::{App, Message};
 use crate::domain::date::{month_grid, same_month};
 use crate::domain::model::{Slot, Weekday};
 use crate::domain::validation::format_time;
+use crate::domain::workload::{active_teacher_ids, slot_visible_on};
 use crate::ui::theme;
 
 const CELL_HEIGHT: f32 = 122.0;
@@ -62,10 +63,7 @@ fn day_cell(app: &App, date: NaiveDate, today: NaiveDate) -> Element<'_, Message
         .slots
         .iter()
         .filter(|slot| slot.weekday == Weekday::from_date(date))
-        .filter(|slot| match app.filter {
-            Some(teacher_id) => slot.has_teacher(teacher_id),
-            None => true,
-        })
+        .filter(|slot| slot_visible_on(slot, date, &app.teachers, app.filter))
         .collect();
 
     slots.sort_by_key(|slot| (slot.start_minute, slot.id));
@@ -90,7 +88,7 @@ fn day_cell(app: &App, date: NaiveDate, today: NaiveDate) -> Element<'_, Message
     );
 
     for slot in slots.iter().take(2) {
-        content = content.push(chip(app, slot));
+        content = content.push(chip(app, slot, date));
     }
 
     if slots.len() > 2 {
@@ -135,9 +133,8 @@ fn day_cell(app: &App, date: NaiveDate, today: NaiveDate) -> Element<'_, Message
         .into()
 }
 
-fn chip<'a>(app: &App, slot: &'a Slot) -> Element<'a, Message> {
-    let teacher_names: Vec<&str> = slot
-        .teacher_ids
+fn chip<'a>(app: &App, slot: &'a Slot, date: NaiveDate) -> Element<'a, Message> {
+    let teacher_names: Vec<&str> = active_teacher_ids(slot, date, &app.teachers)
         .iter()
         .filter_map(|teacher_id| {
             app.teachers

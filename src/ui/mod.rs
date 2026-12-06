@@ -2,10 +2,12 @@
 
 pub mod calendar;
 mod modals;
+mod positions;
 mod strings;
 mod subjects;
 mod teachers;
 mod theme;
+mod workload;
 
 use iced::widget::{button, center, column, container, row, space, text};
 use iced::{Alignment, Element, Fill, Length};
@@ -21,6 +23,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Screen::Calendar => calendar::view(app),
         Screen::Teachers => teachers::view(app),
         Screen::Subjects => subjects::view(app),
+        Screen::Positions => positions::view(app),
+        Screen::Workload => workload::view(app),
     };
 
     let mut page = column![calendar::toolbar::view(app)]

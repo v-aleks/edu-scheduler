@@ -1,4 +1,6 @@
-use iced::widget::{button, checkbox, container, row, scrollable, space, text, text_input};
+use iced::widget::{
+    button, checkbox, container, pick_list, row, scrollable, space, text, text_input,
+};
 use iced::{Alignment, Border, Element, Fill, Length};
 
 use crate::app::{App, Message, TeacherEditor, TeacherFormMessage as FormMessage};
@@ -30,6 +32,52 @@ pub fn view<'a>(app: &'a App, editor: &'a TeacherEditor) -> Element<'a, Message>
         .on_input(|value| Message::TeacherForm(FormMessage::Note(value)))
         .padding([8, 10])
         .size(13);
+
+    let positions = pick_list(
+        app.position_choices(),
+        Some(app.current_position_choice(editor.position_id)),
+        |choice| Message::TeacherForm(FormMessage::Position(choice)),
+    )
+    .padding([7, 10])
+    .text_size(13)
+    .width(Fill);
+
+    let rate = text_input("1", &editor.rate)
+        .on_input(|value| Message::TeacherForm(FormMessage::Rate(value)))
+        .padding([8, 10])
+        .size(13);
+
+    let planning_end: Element<'_, Message> = text_input("ДД.ММ.ГГГГ", &editor.planning_end)
+        .on_input(|value| Message::TeacherForm(FormMessage::PlanningEnd(value)))
+        .padding([8, 10])
+        .size(13)
+        .into();
+
+    let plan_preview: Element<'_, Message> = match (
+        editor
+            .position_id
+            .and_then(|id| app.positions.iter().find(|position| position.id == id)),
+        crate::domain::validation::parse_rate_bp(&editor.rate),
+    ) {
+        (Some(position), Ok(rate_bp)) => {
+            let minutes = u64::from(position.annual_hours)
+                .saturating_mul(60)
+                .saturating_mul(u64::from(rate_bp))
+                / 10_000;
+            text(format!("План: {} ч/год", minutes.div_ceil(60)))
+                .size(11)
+                .color(theme::MUTED)
+                .into()
+        }
+        (None, _) => text("Выберите должность, чтобы рассчитать план.")
+            .size(11)
+            .color(theme::MUTED)
+            .into(),
+        (Some(_), Err(_)) => text("Укажите корректную ставку, чтобы рассчитать план.")
+            .size(11)
+            .color(theme::MUTED)
+            .into(),
+    };
 
     let mut palette = row![].spacing(8).align_y(Alignment::Center);
 
@@ -81,6 +129,20 @@ pub fn view<'a>(app: &'a App, editor: &'a TeacherEditor) -> Element<'a, Message>
 
     let mut content = iced::widget::column![
         section("Имя", name.into()),
+        section("Должность", positions.into()),
+        section("Ставка", rate.into()),
+        plan_preview,
+        section(
+            "Конец планирования",
+            iced::widget::column![
+                planning_end,
+                text("Оставьте пустым, чтобы расписание повторялось бессрочно.")
+                    .size(10)
+                    .color(theme::MUTED),
+            ]
+            .spacing(4)
+            .into(),
+        ),
         section("Предметы", subjects.into()),
         section("Заметка", note.into()),
         section("Цвет", palette.into()),
@@ -114,8 +176,12 @@ pub fn view<'a>(app: &'a App, editor: &'a TeacherEditor) -> Element<'a, Message>
         );
     }
 
+    let body = scrollable(content).height(Length::Fixed(430.0)).direction(
+        scrollable::Direction::Vertical(scrollable::Scrollbar::default()),
+    );
+
     container(
-        iced::widget::column![header, content, footer(editor)]
+        iced::widget::column![header, body, footer(editor)]
             .spacing(16)
             .width(Fill),
     )

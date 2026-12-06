@@ -1,7 +1,7 @@
 //! Палитра, шрифты и стили виджетов.
 
 use iced::font::Weight;
-use iced::widget::{button, container};
+use iced::widget::{button, container, progress_bar};
 use iced::{Border, Color, Font, Shadow, Theme, Vector};
 
 pub const BACKGROUND: Color = Color::from_rgb8(0xF7, 0xF8, 0xFA);
@@ -16,6 +16,10 @@ pub const ACCENT_HOVER: Color = Color::from_rgb8(0x1D, 0x4E, 0xD8);
 pub const ACCENT_SOFT: Color = Color::from_rgb8(0xDB, 0xEA, 0xFE);
 pub const DANGER: Color = Color::from_rgb8(0xDC, 0x26, 0x26);
 pub const DANGER_SOFT: Color = Color::from_rgb8(0xFE, 0xE2, 0xE2);
+pub const SUCCESS: Color = Color::from_rgb8(0x05, 0x96, 0x69);
+pub const SUCCESS_SOFT: Color = Color::from_rgb8(0xD1, 0xFA, 0xE5);
+pub const WARNING: Color = Color::from_rgb8(0xD9, 0x77, 0x06);
+pub const WARNING_SOFT: Color = Color::from_rgb8(0xFE, 0xF3, 0xC7);
 pub const BREAK_BG: Color = Color::from_rgb8(0xF3, 0xF4, 0xF6);
 pub const BREAK_BORDER: Color = Color::from_rgb8(0xD1, 0xD5, 0xDB);
 pub const WEEKEND_BG: Color = Color::from_rgb8(0xFA, 0xFA, 0xFC);
@@ -254,6 +258,18 @@ pub fn chip_break(_theme: &Theme, status: button::Status) -> button::Style {
             radius: 6.0.into(),
         },
         ..button::Style::default()
+    }
+}
+
+pub fn progress_bar_color(color: Color) -> impl Fn(&Theme) -> progress_bar::Style {
+    move |_theme| progress_bar::Style {
+        background: SURFACE_MUTED.into(),
+        bar: color.into(),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 999.0.into(),
+        },
     }
 }
 

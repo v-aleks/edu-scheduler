@@ -1,16 +1,20 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use chrono::{Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate};
 
 use crate::db::Database;
+use crate::domain::date::format_date_input;
 use crate::domain::model::{
-    Slot, SlotId, SlotKind, Subject, SubjectId, Teacher, TeacherId, Weekday,
+    Position, PositionId, Slot, SlotId, SlotKind, Subject, SubjectId, Teacher, TeacherId, Weekday,
 };
 use crate::domain::validation::{
-    SlotDraft, SubjectDraft, TeacherDraft, ValidatedSubject, validate_subject_draft,
+    PositionDraft, SlotDraft, SubjectDraft, TeacherDraft, ValidatedSubject, format_rate_value,
+    validate_subject_draft,
 };
-use crate::domain::{week_dates, week_start};
+use crate::domain::week_dates;
+use crate::domain::week_start;
+use crate::domain::workload::TeacherWorkload;
 
 pub const TEACHER_COLORS: [&str; 10] = [
     "#2563EB", "#0891B2", "#059669", "#D97706", "#EA580C", "#DC2626", "#DB2777", "#7C3AED",
@@ -22,6 +26,8 @@ pub enum Screen {
     Calendar,
     Teachers,
     Subjects,
+    Positions,
+    Workload,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +47,9 @@ pub struct App {
     pub(crate) startup_error: Option<String>,
     pub(crate) teachers: Vec<Teacher>,
     pub(crate) subjects: Vec<Subject>,
+    pub(crate) positions: Vec<Position>,
     pub(crate) slots: Vec<Slot>,
+    pub(crate) workload_year: i32,
     pub(crate) anchor: NaiveDate,
     pub(crate) view: CalendarView,
     pub(crate) screen: Screen,
@@ -58,8 +66,10 @@ pub enum Modal {
     Slot(SlotEditor),
     Teacher(TeacherEditor),
     Subject(SubjectEditor),
+    Position(PositionEditor),
     ConfirmDeleteTeacher(ConfirmDeleteTeacher),
     ConfirmDeleteSubject(ConfirmDeleteSubject),
+    ConfirmDeletePosition(ConfirmDeletePosition),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +96,9 @@ pub struct TeacherEditor {
     pub id: Option<TeacherId>,
     pub name: String,
     pub selected_subjects: BTreeSet<SubjectId>,
+    pub position_id: Option<PositionId>,
+    pub rate: String,
+    pub planning_end: String,
     pub note: String,
     pub color: String,
     pub error: Option<String>,
@@ -95,6 +108,14 @@ pub struct TeacherEditor {
 pub struct SubjectEditor {
     pub id: Option<SubjectId>,
     pub name: String,
+    pub error: Option<String>,
+    pub confirm_delete: bool,
+}
+
+pub struct PositionEditor {
+    pub id: Option<PositionId>,
+    pub name: String,
+    pub annual_hours: String,
     pub error: Option<String>,
     pub confirm_delete: bool,
 }
@@ -109,6 +130,40 @@ pub struct ConfirmDeleteSubject {
     pub id: SubjectId,
     pub name: String,
     pub linked_teachers: usize,
+}
+
+pub struct ConfirmDeletePosition {
+    pub id: PositionId,
+    pub name: String,
+    pub linked_teachers: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionChoice {
+    pub id: Option<PositionId>,
+    pub label: String,
+}
+
+impl PositionChoice {
+    pub fn none() -> Self {
+        Self {
+            id: None,
+            label: "Без должности".to_string(),
+        }
+    }
+
+    pub fn position(position: &Position) -> Self {
+        Self {
+            id: Some(position.id),
+            label: position.name.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for PositionChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,7 +220,9 @@ impl App {
             startup_error: None,
             teachers: Vec::new(),
             subjects: Vec::new(),
+            positions: Vec::new(),
             slots: Vec::new(),
+            workload_year: Local::now().date_naive().year(),
             anchor: Local::now().date_naive(),
             view: CalendarView::Week,
             screen: Screen::Calendar,
@@ -191,7 +248,10 @@ impl App {
             Ok("month") => self.view = CalendarView::Month,
             Ok("teachers") => self.screen = Screen::Teachers,
             Ok("subjects") => self.screen = Screen::Subjects,
+            Ok("positions") => self.screen = Screen::Positions,
+            Ok("workload") => self.screen = Screen::Workload,
             Ok("subject") => self.open_new_subject(),
+            Ok("position") => self.open_new_position(),
             Ok("slot") => self.open_new_slot(None),
             Ok("time-picker") => {
                 self.open_new_slot(None);
@@ -226,7 +286,9 @@ impl App {
             startup_error: Some(error),
             teachers: Vec::new(),
             subjects: Vec::new(),
+            positions: Vec::new(),
             slots: Vec::new(),
+            workload_year: Local::now().date_naive().year(),
             anchor: Local::now().date_naive(),
             view: CalendarView::Week,
             screen: Screen::Calendar,
@@ -266,10 +328,12 @@ impl App {
 
         let teachers = database.teachers().map_err(|error| error.to_string())?;
         let subjects = database.subjects().map_err(|error| error.to_string())?;
+        let positions = database.positions().map_err(|error| error.to_string())?;
         let slots = database.slots().map_err(|error| error.to_string())?;
 
         self.teachers = teachers;
         self.subjects = subjects;
+        self.positions = positions;
         self.slots = slots;
 
         if let Some(filter) = self.filter
@@ -344,6 +408,62 @@ impl App {
 
         self.subjects.iter().any(|subject| {
             Some(subject.id) != excluding && subject.name.trim().to_lowercase() == name
+        })
+    }
+
+    pub(crate) fn position(&self, id: PositionId) -> Option<&Position> {
+        self.positions.iter().find(|position| position.id == id)
+    }
+
+    pub(crate) fn position_teacher_count(&self, id: PositionId) -> usize {
+        self.teachers
+            .iter()
+            .filter(|teacher| teacher.position_id == Some(id))
+            .count()
+    }
+
+    pub(crate) fn position_name_exists(&self, name: &str, excluding: Option<PositionId>) -> bool {
+        let name = name.trim().to_lowercase();
+
+        self.positions.iter().any(|position| {
+            Some(position.id) != excluding && position.name.trim().to_lowercase() == name
+        })
+    }
+
+    pub(crate) fn position_choices(&self) -> Vec<PositionChoice> {
+        let mut choices = Vec::with_capacity(self.positions.len() + 1);
+        choices.push(PositionChoice::none());
+        choices.extend(self.positions.iter().map(PositionChoice::position));
+        choices
+    }
+
+    pub(crate) fn current_position_choice(&self, id: Option<PositionId>) -> PositionChoice {
+        id.and_then(|id| self.position(id))
+            .map(PositionChoice::position)
+            .unwrap_or_else(PositionChoice::none)
+    }
+
+    pub(crate) fn teacher_workload(&self, teacher: &Teacher) -> TeacherWorkload {
+        let position = teacher
+            .position_id
+            .and_then(|position_id| self.position(position_id));
+
+        crate::domain::workload::teacher_workload(
+            teacher,
+            position,
+            &self.slots,
+            self.workload_year,
+            Local::now().date_naive(),
+        )
+    }
+
+    pub(crate) fn workload_totals(&self) -> (u32, u32) {
+        self.teachers.iter().fold((0, 0), |(plan, fact), teacher| {
+            let workload = self.teacher_workload(teacher);
+            (
+                plan + workload.target_minutes.unwrap_or(0),
+                fact + workload.annual_minutes,
+            )
         })
     }
 
@@ -433,6 +553,9 @@ impl App {
             id: None,
             name: String::new(),
             selected_subjects: BTreeSet::new(),
+            position_id: None,
+            rate: "1".to_string(),
+            planning_end: String::new(),
             note: String::new(),
             color,
             error: None,
@@ -450,6 +573,12 @@ impl App {
             id: Some(teacher.id),
             name: teacher.name.clone(),
             selected_subjects: teacher.subject_ids.iter().copied().collect(),
+            position_id: teacher.position_id,
+            rate: format_rate_value(teacher.rate_bp),
+            planning_end: teacher
+                .planning_end_date
+                .map(format_date_input)
+                .unwrap_or_default(),
             note: teacher.note.clone(),
             color: teacher.color.clone(),
             error: None,
@@ -506,6 +635,52 @@ impl App {
         }));
     }
 
+    pub(crate) fn open_new_position(&mut self) {
+        self.modal = Some(Modal::Position(PositionEditor {
+            id: None,
+            name: String::new(),
+            annual_hours: String::new(),
+            error: None,
+            confirm_delete: false,
+        }));
+    }
+
+    pub(crate) fn open_position(&mut self, id: PositionId) {
+        let Some(position) = self.position(id) else {
+            self.set_banner("Должность больше не существует");
+            return;
+        };
+
+        self.modal = Some(Modal::Position(PositionEditor {
+            id: Some(position.id),
+            name: position.name.clone(),
+            annual_hours: position.annual_hours.to_string(),
+            error: None,
+            confirm_delete: false,
+        }));
+    }
+
+    pub(crate) fn ask_delete_position(&mut self, id: PositionId) {
+        let Some(position) = self.position(id) else {
+            self.set_banner("Должность больше не существует");
+            return;
+        };
+
+        self.modal = Some(Modal::ConfirmDeletePosition(ConfirmDeletePosition {
+            id,
+            name: position.name.clone(),
+            linked_teachers: self.position_teacher_count(id),
+        }));
+    }
+
+    pub(crate) fn position_draft(editor: &PositionEditor) -> PositionDraft {
+        PositionDraft {
+            id: editor.id,
+            name: editor.name.clone(),
+            annual_hours: editor.annual_hours.clone(),
+        }
+    }
+
     pub(crate) fn slot_draft(editor: &SlotEditor) -> SlotDraft {
         SlotDraft {
             id: editor.id,
@@ -524,6 +699,9 @@ impl App {
             id: editor.id,
             name: editor.name.clone(),
             subject_ids: editor.selected_subjects.iter().copied().collect(),
+            position_id: editor.position_id,
+            rate: editor.rate.clone(),
+            planning_end: editor.planning_end.clone(),
             note: editor.note.clone(),
             color: editor.color.clone(),
         }

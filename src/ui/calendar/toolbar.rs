@@ -10,6 +10,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Screen::Calendar => calendar_toolbar(app),
         Screen::Teachers => teachers_toolbar(app),
         Screen::Subjects => subjects_toolbar(app),
+        Screen::Positions => positions_toolbar(app),
+        Screen::Workload => workload_toolbar(app),
     }
 }
 
@@ -66,6 +68,14 @@ fn calendar_toolbar(app: &App) -> Element<'_, Message> {
             .padding([9, 14])
             .style(theme::secondary_button)
             .on_press(Message::ShowSubjects),
+        button(text(strings::POSITIONS).size(13))
+            .padding([9, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::ShowPositions),
+        button(text(strings::WORKLOAD).size(13))
+            .padding([9, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::ShowWorkload),
     ]
     .align_y(Alignment::Center)
     .spacing(10);
@@ -183,10 +193,122 @@ fn teachers_toolbar(app: &App) -> Element<'_, Message> {
             .padding([9, 14])
             .style(theme::secondary_button)
             .on_press(Message::ShowSubjects),
+        button(text(strings::POSITIONS).size(13))
+            .padding([9, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::ShowPositions),
+        button(text(strings::WORKLOAD).size(13))
+            .padding([9, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::ShowWorkload),
         button(text(strings::ADD_TEACHER).size(13))
             .padding([9, 14])
             .style(theme::primary_button)
             .on_press(Message::OpenNewTeacher),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(10);
+
+    container(title_row)
+        .padding([14, 18])
+        .width(Fill)
+        .style(|_theme| container::Style {
+            background: Some(theme::SURFACE.into()),
+            border: iced::Border {
+                color: theme::BORDER,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn positions_toolbar(app: &App) -> Element<'_, Message> {
+    let title_row = row![
+        button(text(strings::BACK_TO_CALENDAR).size(13))
+            .padding([8, 11])
+            .style(theme::ghost_button)
+            .on_press(Message::ShowCalendar),
+        iced::widget::column![
+            text(strings::POSITIONS)
+                .size(22)
+                .font(theme::bold())
+                .color(theme::TEXT),
+            text(format!("Всего: {}", app.positions.len()))
+                .size(12)
+                .color(theme::MUTED),
+        ]
+        .spacing(2),
+        space::horizontal(),
+        button(text(strings::TEACHERS).size(13))
+            .padding([9, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::ShowTeachers),
+        button(text(strings::WORKLOAD).size(13))
+            .padding([9, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::ShowWorkload),
+        button(text(strings::ADD_POSITION).size(13))
+            .padding([9, 14])
+            .style(theme::primary_button)
+            .on_press(Message::OpenNewPosition),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(10);
+
+    container(title_row)
+        .padding([14, 18])
+        .width(Fill)
+        .style(|_theme| container::Style {
+            background: Some(theme::SURFACE.into()),
+            border: iced::Border {
+                color: theme::BORDER,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn workload_toolbar(app: &App) -> Element<'_, Message> {
+    let title_row = row![
+        button(text(strings::BACK_TO_CALENDAR).size(13))
+            .padding([8, 11])
+            .style(theme::ghost_button)
+            .on_press(Message::ShowCalendar),
+        iced::widget::column![
+            text(strings::WORKLOAD)
+                .size(22)
+                .font(theme::bold())
+                .color(theme::TEXT),
+            text("План в часах, ставка и нагрузка по недельному шаблону")
+                .size(12)
+                .color(theme::MUTED),
+        ]
+        .spacing(2),
+        space::horizontal(),
+        button(text("←").size(14))
+            .padding([7, 11])
+            .style(theme::secondary_button)
+            .on_press(Message::SetWorkloadYear(app.workload_year - 1)),
+        text(app.workload_year.to_string())
+            .size(16)
+            .font(theme::semibold())
+            .color(theme::TEXT),
+        button(text("→").size(14))
+            .padding([7, 11])
+            .style(theme::secondary_button)
+            .on_press(Message::SetWorkloadYear(app.workload_year + 1)),
+        button(text(strings::POSITIONS).size(13))
+            .padding([9, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::ShowPositions),
+        button(text(strings::TEACHERS).size(13))
+            .padding([9, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::ShowTeachers),
     ]
     .align_y(Alignment::Center)
     .spacing(10);
@@ -232,6 +354,10 @@ fn subjects_toolbar(app: &App) -> Element<'_, Message> {
             .padding([9, 14])
             .style(theme::secondary_button)
             .on_press(Message::ShowTeachers),
+        button(text(strings::POSITIONS).size(13))
+            .padding([9, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::ShowPositions),
         button(text(strings::ADD_SUBJECT).size(13))
             .padding([9, 14])
             .style(theme::primary_button)

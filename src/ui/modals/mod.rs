@@ -1,6 +1,7 @@
 //! Модальные окна.
 
 mod confirm;
+mod position_editor;
 mod slot_editor;
 mod subject_editor;
 mod teacher_editor;
@@ -15,8 +16,10 @@ pub fn view<'a>(app: &'a App, modal: &'a Modal) -> Element<'a, Message> {
         Modal::Slot(editor) => slot_editor::view(app, editor),
         Modal::Teacher(editor) => teacher_editor::view(app, editor),
         Modal::Subject(editor) => subject_editor::view(editor),
+        Modal::Position(editor) => position_editor::view(editor),
         Modal::ConfirmDeleteTeacher(confirm) => confirm::view(confirm),
         Modal::ConfirmDeleteSubject(confirm) => confirm::subject_view(confirm),
+        Modal::ConfirmDeletePosition(confirm) => confirm::position_view(confirm),
     }
 }
 

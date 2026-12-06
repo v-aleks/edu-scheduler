@@ -6,8 +6,13 @@ use std::time::Duration;
 use rusqlite::{Connection, params};
 
 use crate::db::migrations::{SCHEMA_VERSION, migrate};
-use crate::domain::model::{Slot, SlotKind, Subject, SubjectId, Teacher, Weekday};
-use crate::domain::validation::{SlotCandidate, ValidatedSubject, ValidatedTeacher};
+use crate::domain::date::{format_db_date, parse_db_date};
+use crate::domain::model::{
+    Position, PositionId, Slot, SlotKind, Subject, SubjectId, Teacher, Weekday,
+};
+use crate::domain::validation::{
+    SlotCandidate, ValidatedPosition, ValidatedSubject, ValidatedTeacher,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -28,6 +33,9 @@ pub enum DbError {
 
     #[error("Предмет с id {0} не найден")]
     SubjectNotFound(i64),
+
+    #[error("Должность с id {0} не найдена")]
+    PositionNotFound(i64),
 
     #[error("Неподдерживаемая версия схемы БД: {0}")]
     UnsupportedSchema(i64),
@@ -104,23 +112,66 @@ impl Database {
         }
 
         let mut statement = self.connection.prepare(
-            "SELECT id, name, note, color, created_at, updated_at
+            "SELECT id, name, note, color, created_at, updated_at,
+                    position_id, rate_bp, planning_end_date
              FROM teachers",
         )?;
 
-        let mut teachers = statement
-            .query_map([], |row| {
-                Ok(Teacher {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    subject_ids: Vec::new(),
-                    note: row.get(2)?,
-                    color: row.get(3)?,
-                    created_at: row.get(4)?,
-                    updated_at: row.get(5)?,
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<i64>>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
+        })?;
+
+        let mut teachers = Vec::new();
+
+        for row in rows {
+            let (
+                id,
+                name,
+                note,
+                color,
+                created_at,
+                updated_at,
+                position_id,
+                rate_bp,
+                planning_end_date,
+            ) = row?;
+
+            let rate_bp = u32::try_from(rate_bp)
+                .ok()
+                .filter(|rate_bp| *rate_bp > 0)
+                .ok_or_else(|| DbError::CorruptData("некорректная ставка".to_string()))?;
+
+            let planning_end_date = planning_end_date
+                .map(|value| {
+                    parse_db_date(&value).map_err(|_| {
+                        DbError::CorruptData(format!("некорректная дата окончания: {value}"))
+                    })
                 })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+                .transpose()?;
+
+            teachers.push(Teacher {
+                id,
+                name,
+                subject_ids: Vec::new(),
+                position_id,
+                rate_bp,
+                planning_end_date,
+                note,
+                color,
+                created_at,
+                updated_at,
+            });
+        }
 
         for teacher in &mut teachers {
             teacher.subject_ids = subjects_by_teacher.remove(&teacher.id).unwrap_or_default();
@@ -160,6 +211,48 @@ impl Database {
         });
 
         Ok(subjects)
+    }
+
+    pub fn positions(&self) -> Result<Vec<Position>, DbError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, name, annual_hours, created_at, updated_at FROM positions")?;
+
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+
+        let mut positions = Vec::new();
+
+        for row in rows {
+            let (id, name, annual_hours, created_at, updated_at) = row?;
+            let annual_hours = u32::try_from(annual_hours).map_err(|_| {
+                DbError::CorruptData("некорректная норма часов должности".to_string())
+            })?;
+
+            positions.push(Position {
+                id,
+                name,
+                annual_hours,
+                created_at,
+                updated_at,
+            });
+        }
+
+        positions.sort_by(|left, right| {
+            left.name
+                .to_lowercase()
+                .cmp(&right.name.to_lowercase())
+                .then_with(|| left.id.cmp(&right.id))
+        });
+
+        Ok(positions)
     }
 
     pub fn slots(&self) -> Result<Vec<Slot>, DbError> {
@@ -249,9 +342,18 @@ impl Database {
                 let changed = transaction.execute(
                     "UPDATE teachers
                      SET name = ?1, note = ?2, color = ?3,
+                         position_id = ?4, rate_bp = ?5, planning_end_date = ?6,
                          updated_at = CURRENT_TIMESTAMP
-                     WHERE id = ?4",
-                    params![teacher.name, teacher.note, teacher.color, id],
+                     WHERE id = ?7",
+                    params![
+                        teacher.name,
+                        teacher.note,
+                        teacher.color,
+                        teacher.position_id,
+                        teacher.rate_bp,
+                        teacher.planning_end_date.map(format_db_date),
+                        id
+                    ],
                 )?;
 
                 if changed == 0 {
@@ -262,9 +364,17 @@ impl Database {
             }
             None => {
                 transaction.execute(
-                    "INSERT INTO teachers (name, note, color)
-                     VALUES (?1, ?2, ?3)",
-                    params![teacher.name, teacher.note, teacher.color],
+                    "INSERT INTO teachers
+                         (name, note, color, position_id, rate_bp, planning_end_date)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        teacher.name,
+                        teacher.note,
+                        teacher.color,
+                        teacher.position_id,
+                        teacher.rate_bp,
+                        teacher.planning_end_date.map(format_db_date)
+                    ],
                 )?;
 
                 transaction.last_insert_rowid()
@@ -317,6 +427,45 @@ impl Database {
                 Ok(self.connection.last_insert_rowid())
             }
         }
+    }
+
+    pub fn save_position(&mut self, position: &ValidatedPosition) -> Result<PositionId, DbError> {
+        match position.id {
+            Some(id) => {
+                let changed = self.connection.execute(
+                    "UPDATE positions
+                     SET name = ?1, annual_hours = ?2, updated_at = CURRENT_TIMESTAMP
+                     WHERE id = ?3",
+                    params![position.name, position.annual_hours, id],
+                )?;
+
+                if changed == 0 {
+                    return Err(DbError::PositionNotFound(id));
+                }
+
+                Ok(id)
+            }
+            None => {
+                self.connection.execute(
+                    "INSERT INTO positions (name, annual_hours) VALUES (?1, ?2)",
+                    params![position.name, position.annual_hours],
+                )?;
+
+                Ok(self.connection.last_insert_rowid())
+            }
+        }
+    }
+
+    pub fn delete_position(&mut self, id: i64) -> Result<(), DbError> {
+        let deleted = self
+            .connection
+            .execute("DELETE FROM positions WHERE id = ?1", params![id])?;
+
+        if deleted == 0 {
+            return Err(DbError::PositionNotFound(id));
+        }
+
+        Ok(())
     }
 
     pub fn delete_subject(&mut self, id: i64) -> Result<(), DbError> {
@@ -441,6 +590,9 @@ mod tests {
             id: None,
             name: name.to_string(),
             subject_ids: Vec::new(),
+            position_id: None,
+            rate_bp: 10_000,
+            planning_end_date: None,
             note: String::new(),
             color: "#2563EB".to_string(),
         }
@@ -450,6 +602,14 @@ mod tests {
         ValidatedSubject {
             id: None,
             name: name.to_string(),
+        }
+    }
+
+    fn position(name: &str, annual_hours: u32) -> ValidatedPosition {
+        ValidatedPosition {
+            id: None,
+            name: name.to_string(),
+            annual_hours,
         }
     }
 
@@ -587,6 +747,63 @@ mod tests {
         let mut database = Database::open_in_memory().unwrap();
         let result = database.save_slot(&slot(Weekday::Monday, 540, 630, vec![999]));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn saves_positions_and_teacher_planning_fields() {
+        let mut database = Database::open_in_memory().unwrap();
+        let position_id = database
+            .save_position(&position("Преподаватель", 720))
+            .unwrap();
+
+        let mut candidate = teacher("Иванов");
+        candidate.position_id = Some(position_id);
+        candidate.rate_bp = 5_000;
+        candidate.planning_end_date = Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
+        let teacher_id = database.save_teacher(&candidate).unwrap();
+
+        let positions = database.positions().unwrap();
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].annual_hours, 720);
+
+        let teachers = database.teachers().unwrap();
+        assert_eq!(teachers[0].id, teacher_id);
+        assert_eq!(teachers[0].position_id, Some(position_id));
+        assert_eq!(teachers[0].rate_bp, 5_000);
+        assert_eq!(
+            teachers[0].planning_end_date,
+            Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap())
+        );
+
+        let mut renamed = position("Доцент", 900);
+        renamed.id = Some(position_id);
+        database.save_position(&renamed).unwrap();
+        assert_eq!(database.positions().unwrap()[0].name, "Доцент");
+    }
+
+    #[test]
+    fn deleting_position_unlinks_teachers() {
+        let mut database = Database::open_in_memory().unwrap();
+        let position_id = database
+            .save_position(&position("Преподаватель", 720))
+            .unwrap();
+        let mut candidate = teacher("Иванов");
+        candidate.position_id = Some(position_id);
+        database.save_teacher(&candidate).unwrap();
+
+        database.delete_position(position_id).unwrap();
+
+        assert!(database.positions().unwrap().is_empty());
+        assert_eq!(database.teachers().unwrap()[0].position_id, None);
+    }
+
+    #[test]
+    fn rejects_unknown_position_id() {
+        let mut database = Database::open_in_memory().unwrap();
+        let mut candidate = teacher("Иванов");
+        candidate.position_id = Some(999);
+
+        assert!(database.save_teacher(&candidate).is_err());
     }
 
     #[test]

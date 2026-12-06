@@ -99,6 +99,23 @@ fn teacher_row<'a>(app: &'a App, teacher: &'a Teacher) -> Element<'a, Message> {
             .into()
     };
 
+    let position = teacher
+        .position_id
+        .and_then(|id| app.position(id))
+        .map(|position| position.name.clone())
+        .unwrap_or_else(|| "Должность не указана".to_string());
+    let planning = match teacher.planning_end_date {
+        Some(date) => format!(
+            " · планирование до {}",
+            crate::domain::date::format_date_input(date)
+        ),
+        None => " · бессрочно".to_string(),
+    };
+    let meta = format!(
+        "{position} · {}{planning}",
+        crate::domain::validation::rate_label(teacher.rate_bp)
+    );
+
     container(
         row![
             swatch,
@@ -108,6 +125,7 @@ fn teacher_row<'a>(app: &'a App, teacher: &'a Teacher) -> Element<'a, Message> {
                     .font(theme::semibold())
                     .color(theme::TEXT),
                 subject,
+                text(meta).size(11).color(theme::MUTED),
                 note,
             ]
             .spacing(2)

@@ -1,14 +1,76 @@
 use std::collections::{BTreeSet, HashSet};
 
+use chrono::NaiveDate;
+
+use crate::domain::date::parse_date_input;
 use crate::domain::model::{
-    Slot, SlotId, SlotKind, Subject, SubjectId, Teacher, TeacherId, Weekday,
+    Position, PositionId, Slot, SlotId, SlotKind, Subject, SubjectId, Teacher, TeacherId, Weekday,
 };
 
 pub const TEACHER_NAME_MAX: usize = 120;
 pub const SUBJECT_NAME_MAX: usize = 120;
+pub const POSITION_NAME_MAX: usize = 120;
+pub const POSITION_HOURS_MAX: u32 = 10_000;
 pub const TEACHER_NOTE_MAX: usize = 500;
 pub const SLOT_TITLE_MAX: usize = 120;
 pub const SLOT_DESCRIPTION_MAX: usize = 2000;
+pub const RATE_MAX_BP: u32 = 50_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RateError {
+    #[error("Укажите ставку числом, например 1 или 0,5")]
+    Format,
+    #[error("Ставка должна быть больше 0 и не больше 5")]
+    Range,
+}
+
+pub fn parse_rate_bp(value: &str) -> Result<u32, RateError> {
+    let normalized = value.trim().replace(',', ".");
+
+    if normalized.is_empty() {
+        return Err(RateError::Format);
+    }
+
+    let rate: f64 = normalized.parse().map_err(|_| RateError::Format)?;
+
+    if !rate.is_finite() || rate <= 0.0 {
+        return Err(RateError::Range);
+    }
+
+    let scaled = (rate * 10_000.0).round();
+
+    if scaled > f64::from(RATE_MAX_BP) {
+        return Err(RateError::Range);
+    }
+
+    Ok((scaled as u32).max(1))
+}
+
+pub fn format_rate_value(rate_bp: u32) -> String {
+    let whole = rate_bp / 10_000;
+    let fraction = rate_bp % 10_000;
+
+    if fraction == 0 {
+        whole.to_string()
+    } else {
+        let mut text = format!("{:04}", fraction);
+        while text.ends_with('0') {
+            text.pop();
+        }
+        format!("{whole},{text}")
+    }
+}
+
+pub fn rate_label(rate_bp: u32) -> String {
+    let value = format_rate_value(rate_bp);
+    let whole = rate_bp / 10_000;
+
+    if rate_bp.is_multiple_of(10_000) && whole == 1 {
+        "1 ставка".to_string()
+    } else {
+        format!("{value} ставки")
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TimeError {
@@ -55,10 +117,66 @@ pub fn overlaps(a_start: u16, a_end: u16, b_start: u16, b_end: u16) -> bool {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct PositionDraft {
+    pub id: Option<PositionId>,
+    pub name: String,
+    pub annual_hours: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedPosition {
+    pub id: Option<PositionId>,
+    pub name: String,
+    pub annual_hours: u32,
+}
+
+pub fn validate_position_draft(draft: &PositionDraft) -> Result<ValidatedPosition, Vec<String>> {
+    let mut errors = Vec::new();
+    let name = draft.name.trim().to_string();
+    let hours = draft.annual_hours.trim();
+
+    if name.is_empty() {
+        errors.push("Название должности не может быть пустым".to_string());
+    } else if name.chars().count() > POSITION_NAME_MAX {
+        errors.push(format!(
+            "Название должности не должно быть длиннее {POSITION_NAME_MAX} символов"
+        ));
+    }
+
+    let annual_hours = if hours.is_empty() {
+        errors.push("Укажите норму часов в год".to_string());
+        None
+    } else {
+        match hours.parse::<u32>() {
+            Ok(value) if (1..=POSITION_HOURS_MAX).contains(&value) => Some(value),
+            _ => {
+                errors.push(format!(
+                    "Норма часов должна быть целым числом от 1 до {POSITION_HOURS_MAX}"
+                ));
+                None
+            }
+        }
+    };
+
+    if errors.is_empty() {
+        Ok(ValidatedPosition {
+            id: draft.id,
+            name,
+            annual_hours: annual_hours.unwrap_or_default(),
+        })
+    } else {
+        Err(errors)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct TeacherDraft {
     pub id: Option<TeacherId>,
     pub name: String,
     pub subject_ids: Vec<SubjectId>,
+    pub position_id: Option<PositionId>,
+    pub rate: String,
+    pub planning_end: String,
     pub note: String,
     pub color: String,
 }
@@ -68,6 +186,9 @@ pub struct ValidatedTeacher {
     pub id: Option<TeacherId>,
     pub name: String,
     pub subject_ids: Vec<SubjectId>,
+    pub position_id: Option<PositionId>,
+    pub rate_bp: u32,
+    pub planning_end_date: Option<NaiveDate>,
     pub note: String,
     pub color: String,
 }
@@ -75,6 +196,7 @@ pub struct ValidatedTeacher {
 pub fn validate_teacher_draft(
     draft: &TeacherDraft,
     subjects: &[Subject],
+    positions: &[Position],
 ) -> Result<ValidatedTeacher, Vec<String>> {
     let mut errors = Vec::new();
     let name = draft.name.trim().to_string();
@@ -112,11 +234,36 @@ pub fn validate_teacher_draft(
 
     subject_ids.sort_unstable();
 
+    if let Some(position_id) = draft.position_id
+        && !positions.iter().any(|position| position.id == position_id)
+    {
+        errors.push("Выбрана неизвестная должность".to_string());
+    }
+
+    let rate_bp = match parse_rate_bp(&draft.rate) {
+        Ok(rate_bp) => rate_bp,
+        Err(error) => {
+            errors.push(format!("Ставка: {error}"));
+            10_000
+        }
+    };
+
+    let planning_end_date = match parse_date_input(&draft.planning_end) {
+        Ok(date) => date,
+        Err(error) => {
+            errors.push(format!("Конец планирования: {error}"));
+            None
+        }
+    };
+
     if errors.is_empty() {
         Ok(ValidatedTeacher {
             id: draft.id,
             name,
             subject_ids,
+            position_id: draft.position_id,
+            rate_bp,
+            planning_end_date,
             note,
             color: draft.color.trim().to_string(),
         })
@@ -307,6 +454,7 @@ pub fn find_conflicts(
     candidate: &SlotCandidate,
     existing: &[Slot],
     teachers: &[Teacher],
+    today: NaiveDate,
 ) -> Vec<SlotConflict> {
     let teacher_names: std::collections::HashMap<TeacherId, &str> = teachers
         .iter()
@@ -320,6 +468,14 @@ pub fn find_conflicts(
         let Some(teacher_name) = teacher_names.get(teacher_id) else {
             continue;
         };
+
+        let Some(teacher) = teachers.iter().find(|teacher| teacher.id == *teacher_id) else {
+            continue;
+        };
+
+        if !teacher.is_active_on(today) {
+            continue;
+        }
 
         for slot in existing {
             if Some(slot.id) == candidate.id {
@@ -363,11 +519,28 @@ mod tests {
             id,
             name: name.to_string(),
             subject_ids: Vec::new(),
+            position_id: None,
+            rate_bp: 10_000,
+            planning_end_date: None,
             note: String::new(),
             color: "#2563EB".to_string(),
             created_at: String::new(),
             updated_at: String::new(),
         }
+    }
+
+    fn position(id: i64, name: &str, annual_hours: u32) -> Position {
+        Position {
+            id,
+            name: name.to_string(),
+            annual_hours,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    fn today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, 16).unwrap()
     }
 
     fn subject(id: i64, name: &str) -> Subject {
@@ -455,7 +628,7 @@ mod tests {
         let mut candidate_draft = draft("09:30", "10:15", vec![1, 2]);
         candidate_draft.weekday = Weekday::Monday;
         let candidate = candidate_draft.validate(&teachers).unwrap();
-        let conflicts = find_conflicts(&candidate, &existing, &teachers);
+        let conflicts = find_conflicts(&candidate, &existing, &teachers, today());
 
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].teacher_name, "Иванов");
@@ -471,29 +644,94 @@ mod tests {
         edit.id = Some(10);
 
         let candidate = edit.validate(&teachers).unwrap();
-        assert!(find_conflicts(&candidate, &existing, &teachers).is_empty());
+        assert!(find_conflicts(&candidate, &existing, &teachers, today()).is_empty());
+    }
+
+    #[test]
+    fn ended_teacher_does_not_conflict() {
+        let mut ended = teacher(1, "Иванов");
+        ended.planning_end_date = Some(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+        let teachers = vec![ended];
+        let existing = vec![slot(10, Weekday::Monday, 540, 630, vec![1])];
+        let candidate = draft("09:00", "10:30", vec![1])
+            .validate(&teachers)
+            .unwrap();
+
+        assert!(find_conflicts(&candidate, &existing, &teachers, today()).is_empty());
     }
 
     #[test]
     fn validates_teacher() {
         let subjects = vec![subject(1, "Математика"), subject(2, "Физика")];
+        let positions = vec![position(1, "Преподаватель", 720)];
         let valid = TeacherDraft {
             name: "  Иванов Иван  ".to_string(),
             subject_ids: vec![2, 1, 2],
+            position_id: Some(1),
+            rate: "0,5".to_string(),
+            planning_end: "31.12.2026".to_string(),
             color: "#2563EB".to_string(),
             ..TeacherDraft::default()
         };
 
-        let teacher = validate_teacher_draft(&valid, &subjects).unwrap();
+        let teacher = validate_teacher_draft(&valid, &subjects, &positions).unwrap();
         assert_eq!(teacher.name, "Иванов Иван");
         assert_eq!(teacher.subject_ids, vec![1, 2]);
+        assert_eq!(teacher.rate_bp, 5_000);
+        assert_eq!(
+            teacher.planning_end_date,
+            Some(NaiveDate::from_ymd_opt(2026, 12, 31).unwrap())
+        );
 
         let invalid = TeacherDraft {
             color: "red".to_string(),
             subject_ids: vec![99],
+            position_id: Some(99),
+            rate: "0".to_string(),
+            planning_end: "31.12.2026".to_string(),
             ..TeacherDraft::default()
         };
-        assert!(validate_teacher_draft(&invalid, &subjects).is_err());
+        let errors = validate_teacher_draft(&invalid, &subjects, &positions).unwrap_err();
+        assert!(errors.iter().any(|error| error.contains("должность")));
+        assert!(errors.iter().any(|error| error.contains("Ставка")));
+    }
+
+    #[test]
+    fn parses_rates() {
+        assert_eq!(parse_rate_bp("1"), Ok(10_000));
+        assert_eq!(parse_rate_bp("0,5"), Ok(5_000));
+        assert_eq!(parse_rate_bp("1.25"), Ok(12_500));
+        assert_eq!(parse_rate_bp(" 0.01 "), Ok(100));
+        assert_eq!(parse_rate_bp(""), Err(RateError::Format));
+        assert_eq!(parse_rate_bp("abc"), Err(RateError::Format));
+        assert_eq!(parse_rate_bp("0"), Err(RateError::Range));
+        assert_eq!(parse_rate_bp("-1"), Err(RateError::Range));
+        assert_eq!(parse_rate_bp("6"), Err(RateError::Range));
+
+        assert_eq!(format_rate_value(10_000), "1");
+        assert_eq!(format_rate_value(5_000), "0,5");
+        assert_eq!(format_rate_value(12_500), "1,25");
+        assert_eq!(rate_label(10_000), "1 ставка");
+        assert_eq!(rate_label(5_000), "0,5 ставки");
+    }
+
+    #[test]
+    fn validates_position() {
+        let valid = PositionDraft {
+            name: "  Доцент  ".to_string(),
+            annual_hours: "720".to_string(),
+            ..PositionDraft::default()
+        };
+        let position = validate_position_draft(&valid).unwrap();
+        assert_eq!(position.name, "Доцент");
+        assert_eq!(position.annual_hours, 720);
+
+        let invalid = PositionDraft {
+            name: " ".to_string(),
+            annual_hours: "0".to_string(),
+            ..PositionDraft::default()
+        };
+        assert!(validate_position_draft(&invalid).is_err());
     }
 
     #[test]

@@ -1,5 +1,44 @@
 use chrono::{Datelike, Duration, NaiveDate};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DateError {
+    #[error("Укажите дату в формате ДД.ММ.ГГГГ, например 31.12.2026")]
+    Format,
+    #[error("Некорректная дата")]
+    Invalid,
+}
+
+pub fn parse_date_input(value: &str) -> Result<Option<NaiveDate>, DateError> {
+    let value = value.trim();
+
+    if value.is_empty() {
+        return Ok(None);
+    }
+
+    if value.len() != 10
+        || value.as_bytes().get(2) != Some(&b'.')
+        || value.as_bytes().get(5) != Some(&b'.')
+    {
+        return Err(DateError::Format);
+    }
+
+    NaiveDate::parse_from_str(value, "%d.%m.%Y")
+        .map(Some)
+        .map_err(|_| DateError::Invalid)
+}
+
+pub fn format_date_input(date: NaiveDate) -> String {
+    date.format("%d.%m.%Y").to_string()
+}
+
+pub fn parse_db_date(value: &str) -> Result<NaiveDate, DateError> {
+    NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").map_err(|_| DateError::Invalid)
+}
+
+pub fn format_db_date(date: NaiveDate) -> String {
+    date.format("%Y-%m-%d").to_string()
+}
+
 const MONTHS_NOMINATIVE: [&str; 12] = [
     "Январь",
     "Февраль",
@@ -206,6 +245,20 @@ mod tests {
         assert_eq!(shift_month(date(2024, 2, 29), 1), date(2024, 3, 29));
         assert_eq!(shift_month(date(2026, 1, 15), -1), date(2025, 12, 15));
         assert_eq!(shift_month(date(2026, 12, 15), 1), date(2027, 1, 15));
+    }
+
+    #[test]
+    fn parses_and_formats_planning_dates() {
+        assert_eq!(parse_date_input(""), Ok(None));
+        assert_eq!(parse_date_input("   "), Ok(None));
+        assert_eq!(parse_date_input("31.12.2026"), Ok(Some(date(2026, 12, 31))));
+        assert_eq!(parse_date_input("2026-12-31"), Err(DateError::Format));
+        assert_eq!(parse_date_input("29.02.2025"), Err(DateError::Invalid));
+
+        assert_eq!(format_date_input(date(2026, 1, 5)), "05.01.2026");
+        assert_eq!(format_db_date(date(2026, 1, 5)), "2026-01-05");
+        assert_eq!(parse_db_date("2026-01-05"), Ok(date(2026, 1, 5)));
+        assert_eq!(parse_db_date("05.01.2026"), Err(DateError::Invalid));
     }
 
     #[test]

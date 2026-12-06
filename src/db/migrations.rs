@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE teachers (
@@ -68,6 +68,27 @@ WHERE trim(teachers.subject) <> '';
 ALTER TABLE teachers DROP COLUMN subject;
 "#;
 
+const SCHEMA_V3: &str = r#"
+CREATE TABLE positions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+  annual_hours INTEGER NOT NULL CHECK (annual_hours > 0),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX idx_positions_name ON positions(name);
+
+ALTER TABLE teachers
+  ADD COLUMN position_id INTEGER REFERENCES positions(id) ON DELETE SET NULL;
+ALTER TABLE teachers
+  ADD COLUMN rate_bp INTEGER NOT NULL DEFAULT 10000;
+ALTER TABLE teachers
+  ADD COLUMN planning_end_date TEXT;
+
+CREATE INDEX idx_teachers_position ON teachers(position_id);
+"#;
+
 pub fn migrate(connection: &mut Connection) -> Result<(), rusqlite::Error> {
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
 
@@ -81,11 +102,18 @@ pub fn migrate(connection: &mut Connection) -> Result<(), rusqlite::Error> {
         let transaction = connection.transaction()?;
         transaction.execute_batch(SCHEMA_V1)?;
         transaction.execute_batch(SCHEMA_V2)?;
+        transaction.execute_batch(SCHEMA_V3)?;
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         transaction.commit()?;
     } else if version == 1 {
         let transaction = connection.transaction()?;
         transaction.execute_batch(SCHEMA_V2)?;
+        transaction.execute_batch(SCHEMA_V3)?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
+    } else if version == 2 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(SCHEMA_V3)?;
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         transaction.commit()?;
     }
@@ -114,12 +142,12 @@ mod tests {
 
         let tables: i64 = connection
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('teachers', 'slots', 'slot_teachers', 'subjects', 'teacher_subjects')",
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('teachers', 'slots', 'slot_teachers', 'subjects', 'teacher_subjects', 'positions')",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(tables, 5);
+        assert_eq!(tables, 6);
     }
 
     #[test]
@@ -161,5 +189,41 @@ mod tests {
             .iter()
             .any(|column| column == "subject");
         assert!(!has_subject_column);
+    }
+
+    #[test]
+    fn migrates_v2_with_default_teacher_planning_fields() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("PRAGMA foreign_keys = ON;")
+            .unwrap();
+        connection.execute_batch(SCHEMA_V1).unwrap();
+        connection.execute_batch(SCHEMA_V2).unwrap();
+        connection
+            .execute(
+                "INSERT INTO teachers (name, color) VALUES ('Иванов', '#2563EB')",
+                [],
+            )
+            .unwrap();
+        connection.pragma_update(None, "user_version", 2).unwrap();
+
+        migrate(&mut connection).unwrap();
+
+        let (position_id, rate_bp, planning_end): (Option<i64>, i64, Option<String>) = connection
+            .query_row(
+                "SELECT position_id, rate_bp, planning_end_date FROM teachers",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+
+        assert_eq!(position_id, None);
+        assert_eq!(rate_bp, 10_000);
+        assert_eq!(planning_end, None);
+
+        let version: i64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
     }
 }

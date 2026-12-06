@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
 
-use crate::app::state::{CalendarView, TimeField};
-use crate::domain::model::{SlotId, SlotKind, SubjectId, TeacherId, Weekday};
+use crate::app::state::{CalendarView, PositionChoice, TimeField};
+use crate::domain::model::{PositionId, SlotId, SlotKind, SubjectId, TeacherId, Weekday};
 
 use super::state::TeacherFilter;
 
@@ -14,6 +14,9 @@ pub enum Message {
     ShowCalendar,
     ShowTeachers,
     ShowSubjects,
+    ShowPositions,
+    ShowWorkload,
+    SetWorkloadYear(i32),
     FilterSelected(TeacherFilter),
     OpenNewSlot,
     OpenSlot(SlotId),
@@ -30,6 +33,10 @@ pub enum Message {
     EditSubject(SubjectId),
     AskDeleteSubject(SubjectId),
     DeleteSubject(SubjectId),
+    OpenNewPosition,
+    EditPosition(PositionId),
+    AskDeletePosition(PositionId),
+    DeletePosition(PositionId),
     CloseModal,
     DismissBanner,
     TeacherSearch(String),
@@ -37,6 +44,7 @@ pub enum Message {
     SlotForm(SlotFormMessage),
     TeacherForm(TeacherFormMessage),
     SubjectForm(SubjectFormMessage),
+    PositionForm(PositionFormMessage),
     WeekSlotClicked(SlotId),
     WeekEmptyClicked {
         weekday: Weekday,
@@ -76,6 +84,9 @@ pub enum TeacherFormMessage {
     Note(String),
     Color(String),
     ToggleSubject(SubjectId),
+    Position(PositionChoice),
+    Rate(String),
+    PlanningEnd(String),
     Save,
     Cancel,
     RequestDelete,
@@ -86,6 +97,17 @@ pub enum TeacherFormMessage {
 #[derive(Debug, Clone)]
 pub enum SubjectFormMessage {
     Name(String),
+    Save,
+    Cancel,
+    RequestDelete,
+    ConfirmDelete,
+    CancelDelete,
+}
+
+#[derive(Debug, Clone)]
+pub enum PositionFormMessage {
+    Name(String),
+    AnnualHours(String),
     Save,
     Cancel,
     RequestDelete,
