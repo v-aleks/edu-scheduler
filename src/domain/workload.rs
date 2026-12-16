@@ -1,9 +1,12 @@
 use std::collections::BTreeSet;
 
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Duration, NaiveDate};
 
 use crate::domain::model::{Position, Slot, SlotType, Teacher, TeacherId, Weekday};
 use crate::domain::week_start;
+
+/// Один академический час равен 45 минутам.
+pub const ACADEMIC_HOUR_MINUTES: u32 = 45;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeacherWorkload {
@@ -13,37 +16,12 @@ pub struct TeacherWorkload {
     pub annual_lessons: u32,
     pub weekend_lesson_days: u32,
     pub target_minutes: Option<u32>,
-    pub is_finished: bool,
-    pub planning_end_date: Option<NaiveDate>,
-}
-
-pub fn occurrences_on_weekday(start: NaiveDate, end: NaiveDate, weekday: Weekday) -> u32 {
-    if end < start {
-        return 0;
-    }
-
-    let offset =
-        (weekday.index() as i64 - i64::from(start.weekday().num_days_from_monday())).rem_euclid(7);
-    let first = start + Duration::days(offset);
-
-    if first > end {
-        return 0;
-    }
-
-    let days = (end - first).num_days();
-    u32::try_from(days / 7 + 1).unwrap_or(u32::MAX)
-}
-
-fn first_occurrence(start: NaiveDate, weekday: Weekday) -> NaiveDate {
-    let offset =
-        (weekday.index() as i64 - i64::from(start.weekday().num_days_from_monday())).rem_euclid(7);
-    start + Duration::days(offset)
 }
 
 pub fn annual_target_minutes(teacher: &Teacher, position: Option<&Position>) -> Option<u32> {
     position.map(|position| {
         let minutes = u64::from(position.annual_hours)
-            .saturating_mul(60)
+            .saturating_mul(u64::from(ACADEMIC_HOUR_MINUTES))
             .saturating_mul(u64::from(teacher.rate_bp));
 
         u32::try_from((minutes + 5_000) / 10_000).unwrap_or(u32::MAX)
@@ -67,12 +45,9 @@ pub fn teacher_workload(
 ) -> TeacherWorkload {
     let year_start = NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or(today);
     let year_end = NaiveDate::from_ymd_opt(year, 12, 31).unwrap_or(year_start);
-    let end = teacher
-        .planning_end_date
-        .map(|date| date.min(year_end))
-        .unwrap_or(year_end);
 
     let week = week_start(today);
+    let week_end = week + Duration::days(6);
     let mut weekly_minutes = 0_u32;
     let mut annual_minutes = 0_u32;
     let mut annual_lessons = 0_u32;
@@ -82,42 +57,19 @@ pub fn teacher_workload(
         if !slot_counts_as_lesson(slot, slot_types) || !slot.has_teacher(teacher.id) {
             continue;
         }
-
-        if let Some(once_date) = slot.once_date {
-            let week_end = week + Duration::days(6);
-            if (week..=week_end).contains(&once_date) && teacher.is_active_on(once_date) {
-                weekly_minutes = weekly_minutes.saturating_add(u32::from(slot.duration_minutes));
-            }
-
-            if once_date >= year_start && once_date <= end && teacher.is_active_on(once_date) {
-                annual_lessons = annual_lessons.saturating_add(1);
-                annual_minutes = annual_minutes.saturating_add(u32::from(slot.duration_minutes));
-                if Weekday::from_date(once_date).is_weekend() {
-                    weekend_dates.insert(once_date);
-                }
-            }
+        let Some(date) = slot.once_date else {
             continue;
-        }
+        };
 
-        let slot_date = week + Duration::days(slot.weekday.index() as i64);
-        if teacher.is_active_on(slot_date) {
+        if (week..=week_end).contains(&date) {
             weekly_minutes = weekly_minutes.saturating_add(u32::from(slot.duration_minutes));
         }
 
-        let count = occurrences_on_weekday(year_start, end, slot.weekday);
-        if count > 0 {
-            annual_lessons = annual_lessons.saturating_add(count);
-            annual_minutes = annual_minutes
-                .saturating_add(u32::from(slot.duration_minutes).saturating_mul(count));
-
-            if slot.weekday.is_weekend() {
-                let mut date = first_occurrence(year_start, slot.weekday);
-                while date <= end {
-                    if teacher.is_active_on(date) {
-                        weekend_dates.insert(date);
-                    }
-                    date += Duration::days(7);
-                }
+        if date >= year_start && date <= year_end {
+            annual_lessons = annual_lessons.saturating_add(1);
+            annual_minutes = annual_minutes.saturating_add(u32::from(slot.duration_minutes));
+            if Weekday::from_date(date).is_weekend() {
+                weekend_dates.insert(date);
             }
         }
     }
@@ -129,8 +81,6 @@ pub fn teacher_workload(
         annual_lessons,
         weekend_lesson_days: u32::try_from(weekend_dates.len()).unwrap_or(u32::MAX),
         target_minutes: annual_target_minutes(teacher, position),
-        is_finished: teacher.planning_end_date.is_some_and(|date| date < today),
-        planning_end_date: teacher.planning_end_date,
     }
 }
 
@@ -148,40 +98,10 @@ pub fn last_control_date(
                 slot.id == control.slot_id
                     && slot.has_teacher(teacher.id)
                     && slot.occurs_on(control.date)
-                    && teacher.is_active_on(control.date)
             })
         })
         .map(|control| control.date)
         .max()
-}
-
-pub fn teacher_active_on(teacher: &Teacher, date: NaiveDate) -> bool {
-    teacher.is_active_on(date)
-}
-
-pub fn slot_visible_on(
-    slot: &Slot,
-    date: NaiveDate,
-    teachers: &[Teacher],
-    filter: Option<TeacherId>,
-) -> bool {
-    if slot.weekday != Weekday::from_date(date) {
-        return false;
-    }
-
-    if let Some(teacher_id) = filter {
-        let Some(teacher) = teachers.iter().find(|teacher| teacher.id == teacher_id) else {
-            return false;
-        };
-        return slot.has_teacher(teacher_id) && teacher.is_active_on(date);
-    }
-
-    slot.teacher_ids.iter().any(|teacher_id| {
-        teachers
-            .iter()
-            .find(|teacher| teacher.id == *teacher_id)
-            .is_none_or(|teacher| teacher.is_active_on(date))
-    })
 }
 
 #[cfg(test)]
@@ -200,7 +120,6 @@ mod tests {
             subject_ids: Vec::new(),
             position_id: None,
             rate_bp: 10_000,
-            planning_end_date: None,
             note: String::new(),
             color: "#2563EB".to_string(),
             created_at: String::new(),
@@ -228,16 +147,17 @@ mod tests {
         }
     }
 
-    fn slot(id: SlotId, weekday: Weekday, order: u8, teachers: Vec<i64>, type_id: i64) -> Slot {
+    fn slot(id: SlotId, date: NaiveDate, order: u8, teachers: Vec<i64>, type_id: i64) -> Slot {
         Slot {
             id,
-            weekday,
-            once_date: None,
+            weekday: Weekday::from_date(date),
+            once_date: Some(date),
             order_index: order,
             type_id,
             duration_minutes: 90,
             rating: None,
-            title: "Занятие".to_string(),
+            location_id: None,
+            topic_number: String::new(),
             description: String::new(),
             teacher_ids: teachers,
             group_ids: Vec::new(),
@@ -247,98 +167,54 @@ mod tests {
     }
 
     #[test]
-    fn counts_weekday_occurrences() {
-        assert_eq!(
-            occurrences_on_weekday(date(2026, 1, 1), date(2026, 12, 31), Weekday::Monday),
-            52
-        );
-        assert_eq!(
-            occurrences_on_weekday(date(2024, 1, 1), date(2024, 12, 31), Weekday::Monday),
-            53
-        );
-        assert_eq!(
-            occurrences_on_weekday(date(2026, 11, 20), date(2026, 11, 20), Weekday::Friday),
-            1
-        );
-        assert_eq!(
-            occurrences_on_weekday(date(2026, 11, 20), date(2026, 11, 20), Weekday::Monday),
-            0
-        );
-    }
-
-    #[test]
     fn annual_target_uses_position_and_rate() {
         let mut t = teacher(1);
         t.rate_bp = 5_000;
         assert_eq!(
             annual_target_minutes(&t, Some(&position(720))),
-            Some(21_600)
+            Some(16_200)
         );
         assert_eq!(annual_target_minutes(&t, None), None);
     }
 
     #[test]
-    fn workload_uses_slot_type_and_counts_weekend_days_once() {
+    fn workload_counts_dated_lessons_once_and_unique_weekend_days() {
         let types = vec![slot_type(1, true), slot_type(2, false)];
-        let mut t = teacher(1);
-        t.planning_end_date = Some(date(2026, 6, 30));
+        let t = teacher(1);
         let slots = vec![
-            slot(1, Weekday::Saturday, 1, vec![1], 1),
-            slot(2, Weekday::Saturday, 2, vec![1], 1),
-            slot(3, Weekday::Sunday, 1, vec![1], 1),
-            slot(4, Weekday::Monday, 1, vec![1], 1),
-            slot(5, Weekday::Saturday, 3, vec![1], 2),
+            slot(1, date(2026, 12, 19), 1, vec![1], 1),
+            slot(2, date(2026, 12, 19), 2, vec![1], 1),
+            slot(3, date(2026, 12, 20), 1, vec![1], 1),
+            slot(4, date(2026, 12, 21), 1, vec![1], 1),
+            slot(5, date(2026, 12, 19), 3, vec![1], 2),
+            slot(6, date(2026, 12, 26), 1, vec![1], 1),
         ];
 
-        let workload = teacher_workload(&t, None, &slots, &types, 2026, date(2026, 12, 31));
-        // 26 Saturdays and 26 Sundays in the first half of 2026.
-        assert_eq!(workload.weekend_lesson_days, 52);
-        assert_eq!(workload.annual_lessons, 26 * 3 + 26);
-        assert_eq!(workload.annual_minutes, 90 * (26 * 3 + 26));
+        let workload = teacher_workload(&t, None, &slots, &types, 2026, date(2026, 12, 16));
+        assert_eq!(workload.annual_lessons, 5);
+        assert_eq!(workload.annual_minutes, 450);
+        assert_eq!(workload.weekend_lesson_days, 3);
+        assert_eq!(workload.weekly_minutes, 270);
+
+        let next_week = teacher_workload(&t, None, &slots, &types, 2026, date(2026, 12, 24));
+        assert_eq!(next_week.weekly_minutes, 180);
+        assert_eq!(next_week.annual_lessons, 5);
     }
 
     #[test]
-    fn breaks_are_not_counted() {
-        let types = vec![slot_type(2, false)];
-        let t = teacher(1);
-        let slots = vec![slot(1, Weekday::Sunday, 1, vec![1], 2)];
-        let workload = teacher_workload(&t, None, &slots, &types, 2026, date(2026, 1, 1));
-        assert_eq!(workload.weekend_lesson_days, 0);
-        assert_eq!(workload.annual_minutes, 0);
-    }
-
-    #[test]
-    fn one_off_lesson_counts_once_and_only_in_its_week() {
+    fn other_year_is_not_counted() {
         let types = vec![slot_type(1, true)];
         let t = teacher(1);
-        let mut lesson = slot(1, Weekday::Saturday, 1, vec![1], 1);
-        lesson.once_date = Some(date(2026, 12, 19));
-        let workload = teacher_workload(&t, None, &[lesson], &types, 2026, date(2026, 12, 16));
-        assert_eq!(workload.annual_lessons, 1);
-        assert_eq!(workload.annual_minutes, 90);
-        assert_eq!(workload.weekend_lesson_days, 1);
-        assert_eq!(workload.weekly_minutes, 90);
-
-        let other_week = teacher_workload(
-            &t,
-            None,
-            &[{
-                let mut lesson = slot(1, Weekday::Saturday, 1, vec![1], 1);
-                lesson.once_date = Some(date(2026, 12, 19));
-                lesson
-            }],
-            &types,
-            2026,
-            date(2026, 12, 23),
-        );
-        assert_eq!(other_week.weekly_minutes, 0);
-        assert_eq!(other_week.annual_lessons, 1);
+        let slots = vec![slot(1, date(2026, 12, 19), 1, vec![1], 1)];
+        let workload = teacher_workload(&t, None, &slots, &types, 2025, date(2026, 1, 1));
+        assert_eq!(workload.annual_lessons, 0);
+        assert_eq!(workload.weekend_lesson_days, 0);
     }
 
     #[test]
-    fn finds_last_control_only_for_current_occurrences() {
+    fn finds_last_control_only_for_slot_date() {
         let t = teacher(1);
-        let slots = vec![slot(1, Weekday::Monday, 1, vec![1], 1)];
+        let slots = vec![slot(1, date(2026, 11, 9), 1, vec![1], 1)];
         let controls = vec![
             SlotControl {
                 slot_id: 1,
@@ -348,10 +224,6 @@ mod tests {
                 slot_id: 1,
                 date: date(2026, 11, 9),
             },
-            SlotControl {
-                slot_id: 99,
-                date: date(2026, 11, 10),
-            },
         ];
         assert_eq!(
             last_control_date(&t, &slots, &controls, date(2026, 11, 16)),
@@ -359,7 +231,7 @@ mod tests {
         );
         assert_eq!(
             last_control_date(&t, &slots, &controls, date(2026, 11, 6)),
-            Some(date(2026, 11, 2))
+            None
         );
     }
 }

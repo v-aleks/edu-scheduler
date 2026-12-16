@@ -172,7 +172,11 @@ fn toolbar(app: &App) -> Element<'_, Message> {
                 app.view == CalendarView::Month,
                 Message::SetView(CalendarView::Month)
             ),
-            button(text("+ Слот").size(13))
+            button(text("Экспорт XLSX").size(12))
+                .padding([7, 12])
+                .style(theme::secondary_button)
+                .on_press(Message::OpenExport),
+            button(text("+ Занятие").size(13))
                 .padding([8, 13])
                 .style(theme::primary_button)
                 .on_press(Message::OpenNewSlot),
@@ -296,7 +300,7 @@ fn teacher_cell<'a>(teacher: &'a Teacher, app: &'a App, height: f32) -> Element<
                     .width(Fill)
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 text(format!(
-                    "Слотов: {}",
+                    "Занятий: {}",
                     app.slot_count_for_teacher(teacher.id)
                 ))
                 .size(10)
@@ -332,7 +336,6 @@ fn cell<'a>(
     height: f32,
 ) -> Element<'a, Message> {
     let slots = app.day_slots(teacher.id, date);
-    let active = teacher.is_active_on(date) && date.month() == app.anchor.month();
     let today = date == app.today();
     let weekend = Weekday::from_date(date).is_weekend();
 
@@ -354,8 +357,6 @@ fn cell<'a>(
         theme::TODAY_BG
     } else if weekend {
         theme::WEEKEND_BG
-    } else if !active {
-        theme::SURFACE_MUTED
     } else {
         theme::SURFACE
     };
@@ -392,6 +393,20 @@ fn cell<'a>(
     .into()
 }
 
+fn slot_card_label(app: &App, slot: &Slot) -> String {
+    let mut label = format!("{} · {}", slot.order_index, app.slot_group_label(slot));
+    let topic = slot.topic_number.trim();
+    if !topic.is_empty() {
+        label.push_str(&format!(" · тема {topic}"));
+    }
+    let comment = slot.description.trim();
+    if !comment.is_empty() {
+        label.push('\n');
+        label.push_str(comment);
+    }
+    label
+}
+
 fn slot_chip<'a>(app: &'a App, slot: &Slot, cell_width: f32) -> Element<'a, Message> {
     let slot_type = app.slot_type(slot.type_id);
     let counts = slot_type.is_none_or(|slot_type| slot_type.counts_as_lesson);
@@ -401,7 +416,7 @@ fn slot_chip<'a>(app: &'a App, slot: &Slot, cell_width: f32) -> Element<'a, Mess
         theme::SURFACE_MUTED
     };
     let color = if counts { theme::ACCENT } else { theme::MUTED };
-    let label = format!("{} · {}", slot.order_index, slot.display_title());
+    let label = slot_card_label(app, slot);
     let height = chip_height(&label, cell_width);
 
     container(
@@ -461,7 +476,7 @@ fn schedule_row_height(app: &App, teacher: &Teacher, dates: &[NaiveDate], cell_w
                 .iter()
                 .take(5)
                 .map(|slot| {
-                    let label = format!("{} · {}", slot.order_index, slot.display_title());
+                    let label = format!("{} · {}", slot.order_index, app.slot_group_label(slot));
                     chip_height(&label, cell_width)
                 })
                 .sum();

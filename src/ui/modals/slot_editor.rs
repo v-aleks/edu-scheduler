@@ -3,7 +3,6 @@ use iced::{Alignment, Border, Element, Fill, Length};
 
 use crate::app::SlotFormMessage as FormMessage;
 use crate::app::{App, Message, SlotEditor};
-use crate::domain::model::Weekday;
 use crate::ui::modal_helpers::{actions, error_box, header, section};
 use crate::ui::theme;
 
@@ -12,17 +11,10 @@ const RATINGS: &[&str] = &["Без рейтинга", "1", "2", "3", "4", "5"];
 
 pub fn view<'a>(app: &'a App, editor: &'a SlotEditor) -> Element<'a, Message> {
     let title = if editor.id.is_some() {
-        "Редактирование слота"
+        "Редактирование занятия"
     } else {
-        "Новый слот"
+        "Новое занятие"
     };
-
-    let weekday = pick_list(&Weekday::ALL[..], Some(editor.weekday), |weekday| {
-        Message::SlotForm(FormMessage::Weekday(weekday))
-    })
-    .padding([7, 10])
-    .text_size(13)
-    .width(Fill);
 
     let order = pick_list(
         ORDERS,
@@ -66,10 +58,20 @@ pub fn view<'a>(app: &'a App, editor: &'a SlotEditor) -> Element<'a, Message> {
     .text_size(13)
     .width(Fill);
 
-    let title_input = text_input("Например, лекция по алгебре", &editor.title)
-        .on_input(|value| Message::SlotForm(FormMessage::Title(value)))
+    let location = pick_list(
+        app.location_choices(),
+        Some(app.current_location_choice(editor.location_id)),
+        |choice| Message::SlotForm(FormMessage::Location(choice)),
+    )
+    .padding([7, 10])
+    .text_size(13)
+    .width(Fill);
+
+    let topic_number = text_input("Например, 3.2", &editor.topic_number)
+        .on_input(|value| Message::SlotForm(FormMessage::TopicNumber(value)))
         .padding([8, 10])
         .size(13);
+
     let description = text_input("Комментарий", &editor.description)
         .on_input(|value| Message::SlotForm(FormMessage::Description(value)))
         .padding([8, 10])
@@ -138,51 +140,36 @@ pub fn view<'a>(app: &'a App, editor: &'a SlotEditor) -> Element<'a, Message> {
         .width(Fill)
         .style(theme::muted_box);
 
-    let not_repeating: Element<'_, Message> = checkbox(editor.not_repeating)
-        .label("Не повторяется")
-        .size(15)
-        .on_toggle(|value| Message::SlotForm(FormMessage::NotRepeating(value)))
-        .into();
-
-    let schedule_field: Element<'_, Message> = if editor.not_repeating {
-        let date = text_input("ДД.ММ.ГГГГ", &editor.once_date)
-            .on_input(|value| Message::SlotForm(FormMessage::OnceDate(value)))
-            .padding([8, 10])
-            .size(13);
-        section("Дата занятия", date.into())
-    } else {
-        section("День недели", weekday.into())
-    };
+    let date = text_input("ДД.ММ.ГГГГ", &editor.once_date)
+        .on_input(|value| Message::SlotForm(FormMessage::OnceDate(value)))
+        .padding([8, 10])
+        .size(13);
 
     let controls = row![
         section("Порядок (1–5)", order.into()),
-        section("Тип слота", slot_type.into()),
-        schedule_field,
+        section("Тип занятия", slot_type.into()),
+        section("Дата занятия", date.into()),
     ]
     .spacing(10)
     .width(Fill);
 
     let mut content = iced::widget::column![
         controls,
-        not_repeating,
-        text(if editor.not_repeating {
-            "Слот появится только в указанную дату и не войдёт в недельное повторение."
-        } else {
-            "Слот повторяется каждую неделю в выбранный день."
-        })
-        .size(11)
-        .color(theme::MUTED),
+        text("Занятие проводится только в указанную дату.")
+            .size(11)
+            .color(theme::MUTED),
         row![
-            section("Длительность, минут", duration.into()),
+            section("Длительность, акад. ч", duration.into()),
             section("Рейтинг", rating.into()),
         ]
         .spacing(10)
         .width(Fill),
-        section("Название", title_input.into()),
+        section("Место проведения", location.into()),
+        section("Номер темы", topic_number.into()),
         section("Описание", description.into()),
         section("Преподаватели", teachers.into()),
         section("Группы", groups.into()),
-        text("Слот повторяется каждую неделю. Время начала и конца не задаётся.")
+        text("Время начала и конца не задаётся.")
             .size(11)
             .color(theme::MUTED),
     ]

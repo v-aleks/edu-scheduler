@@ -9,12 +9,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::db::migrations::{MigrationError, SCHEMA_VERSION, migrate};
 use crate::domain::date::{format_db_date, parse_db_date};
 use crate::domain::model::{
-    Group, GroupId, Position, PositionId, Slot, SlotControl, SlotType, SlotTypeId, Stream,
-    StreamId, Subject, SubjectId, Teacher, Weekday,
+    Group, GroupId, Location, LocationId, Position, PositionId, Slot, SlotControl, SlotType,
+    SlotTypeId, Stream, StreamId, Subject, SubjectId, Teacher, Weekday,
 };
 use crate::domain::validation::{
-    SlotCandidate, ValidatedGroup, ValidatedPosition, ValidatedSlotType, ValidatedStream,
-    ValidatedSubject, ValidatedTeacher,
+    SlotCandidate, ValidatedGroup, ValidatedLocation, ValidatedPosition, ValidatedSlotType,
+    ValidatedStream, ValidatedSubject, ValidatedTeacher,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -33,19 +33,21 @@ pub enum DbError {
 
     #[error("Преподаватель с id {0} не найден")]
     TeacherNotFound(i64),
-    #[error("Слот с id {0} не найден")]
+    #[error("Занятие с id {0} не найдено")]
     SlotNotFound(i64),
     #[error("Предмет с id {0} не найден")]
     SubjectNotFound(i64),
     #[error("Должность с id {0} не найдена")]
     PositionNotFound(i64),
-    #[error("Тип слота с id {0} не найден")]
+    #[error("Тип занятия с id {0} не найден")]
     SlotTypeNotFound(i64),
     #[error("Поток с id {0} не найден")]
     StreamNotFound(i64),
     #[error("Группа с id {0} не найдена")]
     GroupNotFound(i64),
-    #[error("Тип слота используется в расписании и не может быть удалён")]
+    #[error("Место проведения с id {0} не найдено")]
+    LocationNotFound(i64),
+    #[error("Тип занятия используется в расписании и не может быть удалён")]
     SlotTypeInUse(i64),
     #[error("Неподдерживаемая версия схемы БД: {0}")]
     UnsupportedSchema(i64),
@@ -120,7 +122,7 @@ impl Database {
 
         let mut statement = self.connection.prepare(
             "SELECT id, name, note, color, created_at, updated_at,
-                    position_id, rate_bp, planning_end_date
+                    position_id, rate_bp
              FROM teachers",
         )?;
         let rows = statement.query_map([], |row| {
@@ -133,35 +135,17 @@ impl Database {
                 row.get::<_, String>(5)?,
                 row.get::<_, Option<i64>>(6)?,
                 row.get::<_, i64>(7)?,
-                row.get::<_, Option<String>>(8)?,
             ))
         })?;
 
         let mut teachers = Vec::new();
         for row in rows {
-            let (
-                id,
-                name,
-                note,
-                color,
-                created_at,
-                updated_at,
-                position_id,
-                rate_bp,
-                planning_end_date,
-            ) = row?;
+            let (id, name, note, color, created_at, updated_at, position_id, rate_bp) = row?;
 
             let rate_bp = u32::try_from(rate_bp)
                 .ok()
                 .filter(|rate_bp| *rate_bp > 0)
                 .ok_or_else(|| DbError::CorruptData("некорректная ставка".to_string()))?;
-            let planning_end_date = planning_end_date
-                .map(|value| {
-                    parse_db_date(&value).map_err(|_| {
-                        DbError::CorruptData(format!("некорректная дата окончания: {value}"))
-                    })
-                })
-                .transpose()?;
 
             teachers.push(Teacher {
                 id,
@@ -169,7 +153,6 @@ impl Database {
                 subject_ids: Vec::new(),
                 position_id,
                 rate_bp,
-                planning_end_date,
                 note,
                 color,
                 created_at,
@@ -288,6 +271,24 @@ impl Database {
         Ok(groups)
     }
 
+    pub fn locations(&self) -> Result<Vec<Location>, DbError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, name, created_at, updated_at FROM locations")?;
+        let mut locations = statement
+            .query_map([], |row| {
+                Ok(Location {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        sort_by_name(&mut locations, |location| &location.name);
+        Ok(locations)
+    }
+
     pub fn slots(&self) -> Result<Vec<Slot>, DbError> {
         let mut teachers: HashMap<i64, Vec<i64>> = HashMap::new();
         {
@@ -316,7 +317,7 @@ impl Database {
 
         let mut statement = self.connection.prepare(
             "SELECT id, weekday, order_index, type_id, duration_minutes, rating,
-                    title, description, created_at, updated_at, once_date
+                    location_id, description, created_at, updated_at, once_date, topic_number
              FROM slots ORDER BY weekday, order_index, id",
         )?;
         let rows = statement.query_map([], |row| {
@@ -327,11 +328,12 @@ impl Database {
                 row.get::<_, i64>(3)?,
                 row.get::<_, i64>(4)?,
                 row.get::<_, Option<i64>>(5)?,
-                row.get::<_, String>(6)?,
+                row.get::<_, Option<i64>>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
                 row.get::<_, String>(9)?,
                 row.get::<_, Option<String>>(10)?,
+                row.get::<_, String>(11)?,
             ))
         })?;
 
@@ -344,11 +346,12 @@ impl Database {
                 type_id,
                 duration_minutes,
                 rating,
-                title,
+                location_id,
                 description,
                 created_at,
                 updated_at,
                 once_date,
+                topic_number,
             ) = row?;
             let weekday = Weekday::from_number(weekday).ok_or_else(|| {
                 DbError::CorruptData(format!("неизвестный день недели {weekday}"))
@@ -356,19 +359,19 @@ impl Database {
             let once_date = once_date
                 .map(|value| {
                     parse_db_date(&value).map_err(|_| {
-                        DbError::CorruptData(format!("некорректная дата слота: {value}"))
+                        DbError::CorruptData(format!("некорректная дата занятия: {value}"))
                     })
                 })
                 .transpose()?;
             let order_index = u8::try_from(order_index)
                 .ok()
                 .filter(|order| (1..=5).contains(order))
-                .ok_or_else(|| DbError::CorruptData("некорректный порядок слота".to_string()))?;
+                .ok_or_else(|| DbError::CorruptData("некорректный порядок занятия".to_string()))?;
             let duration_minutes = u16::try_from(duration_minutes)
                 .ok()
                 .filter(|duration| (1..=1440).contains(duration))
                 .ok_or_else(|| {
-                    DbError::CorruptData("некорректная длительность слота".to_string())
+                    DbError::CorruptData("некорректная длительность занятия".to_string())
                 })?;
             let rating = rating
                 .map(|value| {
@@ -387,7 +390,8 @@ impl Database {
                 type_id,
                 duration_minutes,
                 rating,
-                title,
+                location_id,
+                topic_number,
                 description,
                 teacher_ids: teachers.remove(&id).unwrap_or_default(),
                 group_ids: groups.remove(&id).unwrap_or_default(),
@@ -422,16 +426,15 @@ impl Database {
                 let changed = transaction.execute(
                     "UPDATE teachers
                      SET name = ?1, note = ?2, color = ?3,
-                         position_id = ?4, rate_bp = ?5, planning_end_date = ?6,
+                         position_id = ?4, rate_bp = ?5,
                          updated_at = CURRENT_TIMESTAMP
-                     WHERE id = ?7",
+                     WHERE id = ?6",
                     params![
                         teacher.name,
                         teacher.note,
                         teacher.color,
                         teacher.position_id,
                         teacher.rate_bp,
-                        teacher.planning_end_date.map(format_db_date),
                         id
                     ],
                 )?;
@@ -442,16 +445,14 @@ impl Database {
             }
             None => {
                 transaction.execute(
-                    "INSERT INTO teachers
-                         (name, note, color, position_id, rate_bp, planning_end_date)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO teachers (name, note, color, position_id, rate_bp)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![
                         teacher.name,
                         teacher.note,
                         teacher.color,
                         teacher.position_id,
-                        teacher.rate_bp,
-                        teacher.planning_end_date.map(format_db_date)
+                        teacher.rate_bp
                     ],
                 )?;
                 transaction.last_insert_rowid()
@@ -585,6 +586,28 @@ impl Database {
         }
     }
 
+    pub fn save_location(&mut self, location: &ValidatedLocation) -> Result<LocationId, DbError> {
+        match location.id {
+            Some(id) => {
+                let changed = self.connection.execute(
+                    "UPDATE locations SET name = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                    params![location.name, id],
+                )?;
+                if changed == 0 {
+                    return Err(DbError::LocationNotFound(id));
+                }
+                Ok(id)
+            }
+            None => {
+                self.connection.execute(
+                    "INSERT INTO locations (name) VALUES (?1)",
+                    params![location.name],
+                )?;
+                Ok(self.connection.last_insert_rowid())
+            }
+        }
+    }
+
     pub fn delete_position(&mut self, id: i64) -> Result<(), DbError> {
         if self
             .connection
@@ -648,6 +671,17 @@ impl Database {
         Ok(())
     }
 
+    pub fn delete_location(&mut self, id: i64) -> Result<(), DbError> {
+        if self
+            .connection
+            .execute("DELETE FROM locations WHERE id = ?1", params![id])?
+            == 0
+        {
+            return Err(DbError::LocationNotFound(id));
+        }
+        Ok(())
+    }
+
     pub fn delete_teacher(&mut self, id: i64) -> Result<(), DbError> {
         if self
             .connection
@@ -677,19 +711,20 @@ impl Database {
                 transaction.execute(
                     "UPDATE slots
                      SET weekday = ?1, order_index = ?2, type_id = ?3,
-                         duration_minutes = ?4, rating = ?5, title = ?6,
-                         description = ?7, once_date = ?8,
+                         duration_minutes = ?4, rating = ?5, location_id = ?6,
+                         description = ?7, once_date = ?8, topic_number = ?9,
                          updated_at = CURRENT_TIMESTAMP
-                     WHERE id = ?9",
+                     WHERE id = ?10",
                     params![
                         slot.weekday.number(),
                         slot.order_index,
                         slot.type_id,
                         slot.duration_minutes,
                         slot.rating,
-                        slot.title,
+                        slot.location_id,
                         slot.description,
                         slot.once_date.map(format_db_date),
+                        slot.topic_number,
                         id
                     ],
                 )?;
@@ -705,18 +740,19 @@ impl Database {
             None => {
                 transaction.execute(
                     "INSERT INTO slots
-                        (weekday, order_index, type_id, duration_minutes, rating, title,
-                         description, once_date)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        (weekday, order_index, type_id, duration_minutes, rating, location_id,
+                         description, once_date, topic_number)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         slot.weekday.number(),
                         slot.order_index,
                         slot.type_id,
                         slot.duration_minutes,
                         slot.rating,
-                        slot.title,
+                        slot.location_id,
                         slot.description,
-                        slot.once_date.map(format_db_date)
+                        slot.once_date.map(format_db_date),
+                        slot.topic_number
                     ],
                 )?;
                 transaction.last_insert_rowid()
@@ -807,7 +843,6 @@ mod tests {
             subject_ids: Vec::new(),
             position_id: None,
             rate_bp: 10_000,
-            planning_end_date: None,
             note: String::new(),
             color: "#2563EB".to_string(),
         }
@@ -822,7 +857,8 @@ mod tests {
             type_id: 1,
             duration_minutes: 90,
             rating: None,
-            title: "Математика".to_string(),
+            location_id: None,
+            topic_number: String::new(),
             description: "Алгебра".to_string(),
             teacher_ids,
             group_ids: Vec::new(),
@@ -889,10 +925,20 @@ mod tests {
                 counts_as_lesson: true,
             })
             .unwrap();
+        let location = database
+            .save_location(&ValidatedLocation {
+                id: None,
+                name: "Аудитория 101".to_string(),
+            })
+            .unwrap();
         let mut candidate = slot(Vec::new());
         candidate.type_id = slot_type;
+        candidate.location_id = Some(location);
         database.save_slot(&candidate).unwrap();
+        assert_eq!(database.slots().unwrap()[0].location_id, Some(location));
         assert!(database.delete_slot_type(slot_type).is_err());
+        database.delete_location(location).unwrap();
+        assert_eq!(database.slots().unwrap()[0].location_id, None);
 
         database.delete_group(group).unwrap();
         assert!(database.groups().unwrap().is_empty());

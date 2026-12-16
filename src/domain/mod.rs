@@ -10,18 +10,17 @@ pub use date::{
     week_dates, week_start,
 };
 pub use model::{
-    Group, GroupId, Position, PositionId, Slot, SlotId, SlotType, SlotTypeId, Stream, StreamId,
-    Subject, SubjectId, Teacher, TeacherId, Weekday,
+    Group, GroupId, Location, LocationId, Position, PositionId, Slot, SlotId, SlotType, SlotTypeId,
+    Stream, StreamId, Subject, SubjectId, Teacher, TeacherId, Weekday,
 };
 pub use validation::{
-    GroupDraft, PositionDraft, SlotConflict, SlotDraft, SlotTypeDraft, StreamDraft, SubjectDraft,
-    TeacherDraft, ValidatedGroup, ValidatedPosition, ValidatedSlotType, ValidatedStream,
-    ValidatedSubject, ValidatedTeacher, find_conflicts, format_rate_value, parse_rate_bp,
-    rate_label, validate_group_draft, validate_position_draft, validate_slot_draft,
-    validate_slot_type_draft, validate_stream_draft, validate_subject_draft,
-    validate_teacher_draft,
+    GroupDraft, LocationDraft, PositionDraft, SlotConflict, SlotDraft, SlotTypeDraft, StreamDraft,
+    SubjectDraft, TeacherDraft, ValidatedGroup, ValidatedLocation, ValidatedPosition,
+    ValidatedSlotType, ValidatedStream, ValidatedSubject, ValidatedTeacher, find_conflicts,
+    format_rate_value, parse_rate_bp, rate_label, validate_group_draft, validate_location_draft,
+    validate_position_draft, validate_slot_draft, validate_slot_type_draft, validate_stream_draft,
+    validate_subject_draft, validate_teacher_draft,
 };
 pub use workload::{
-    TeacherWorkload, annual_target_minutes, occurrences_on_weekday, slot_visible_on,
-    teacher_active_on, teacher_workload,
+    ACADEMIC_HOUR_MINUTES, TeacherWorkload, annual_target_minutes, teacher_workload,
 };

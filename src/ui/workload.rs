@@ -2,7 +2,6 @@ use iced::widget::{button, container, progress_bar, row, scrollable, space, text
 use iced::{Alignment, Border, Element, Fill};
 
 use crate::app::{App, Message};
-use crate::domain::date::format_date_input;
 use crate::domain::model::{Position, Teacher};
 use crate::domain::workload::TeacherWorkload;
 use crate::ui::{strings, theme};
@@ -119,7 +118,13 @@ fn group<'a>(
         .map(|position| position.name.clone())
         .unwrap_or_else(|| "Без должности".to_string());
     let subtitle = position
-        .map(|position| format!("{} ч/год · {} чел.", position.annual_hours, teachers.len()))
+        .map(|position| {
+            format!(
+                "{} акад. ч/год · {} чел.",
+                position.annual_hours,
+                teachers.len()
+            )
+        })
         .unwrap_or_else(|| "План не задан".to_string());
 
     let mut list = iced::widget::column![].spacing(8).width(Fill);
@@ -175,14 +180,6 @@ fn teacher_card<'a>(app: &'a App, teacher: &'a Teacher) -> Element<'a, Message> 
     );
 
     let status = status(&workload);
-    let planning = match workload.planning_end_date {
-        Some(date) if workload.is_finished => {
-            format!("Планирование завершено {}", format_date_input(date))
-        }
-        Some(date) => format!("Планирование до {}", format_date_input(date)),
-        None => "Бессрочно".to_string(),
-    };
-
     let plan_text = workload
         .target_minutes
         .map(format_duration_u32)
@@ -259,7 +256,6 @@ fn teacher_card<'a>(app: &'a App, teacher: &'a Teacher) -> Element<'a, Message> 
         ]
         .spacing(10)
         .width(Fill),
-        text(planning).size(11).color(theme::MUTED),
     ]
     .spacing(10)
     .width(Fill);
@@ -328,13 +324,14 @@ fn metric(label: &'static str, value: String) -> Element<'static, Message> {
 }
 
 fn format_duration_u32(minutes: u32) -> String {
-    let hours = minutes / 60;
-    let rest = minutes % 60;
+    let unit = crate::domain::workload::ACADEMIC_HOUR_MINUTES;
+    let hours = minutes / unit;
+    let rest = minutes % unit;
 
     match (hours, rest) {
-        (0, minutes) => format!("{minutes} мин"),
-        (hours, 0) => format!("{hours} ч"),
-        (hours, minutes) => format!("{hours} ч {minutes} мин"),
+        (0, minutes) => format!("{minutes} акад. мин"),
+        (hours, 0) => format!("{hours} акад. ч"),
+        (hours, minutes) => format!("{hours} акад. ч {minutes} акад. мин"),
     }
 }
 

@@ -2,7 +2,9 @@
 
 mod confirm;
 mod day_panel;
+mod export_editor;
 mod group_editor;
+mod location_editor;
 mod position_editor;
 mod slot_editor;
 mod slot_type_editor;
@@ -25,6 +27,8 @@ pub fn view<'a>(app: &'a App, modal: &'a Modal) -> Element<'a, Message> {
         Modal::SlotType(editor) => slot_type_editor::view(editor),
         Modal::Group(editor) => group_editor::view(app, editor),
         Modal::Stream(editor) => stream_editor::view(editor),
+        Modal::Location(editor) => location_editor::view(editor),
+        Modal::Export(editor) => export_editor::view(editor),
         Modal::ConfirmDeleteTeacher(confirm) => confirm::view(confirm),
         Modal::ConfirmDeleteSubject(confirm) => confirm::subject_view(confirm),
         Modal::ConfirmDeletePosition(confirm) => confirm::position_view(confirm),

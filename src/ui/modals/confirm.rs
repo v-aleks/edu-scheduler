@@ -6,10 +6,10 @@ use crate::ui::{strings, theme};
 
 pub fn view(confirm: &ConfirmDeleteTeacher) -> Element<'_, Message> {
     let usage = if confirm.assigned_slots == 0 {
-        "Преподаватель пока не назначен ни на один слот.".to_string()
+        "Преподаватель пока не назначен ни на одно занятие.".to_string()
     } else {
         format!(
-            "Преподаватель будет снят со слотов: {}. Сами слоты сохранятся.",
+            "Преподаватель будет снят с занятий: {}. Сами занятия сохранятся.",
             confirm.assigned_slots
         )
     };

@@ -47,12 +47,6 @@ pub fn view<'a>(app: &'a App, editor: &'a TeacherEditor) -> Element<'a, Message>
         .padding([8, 10])
         .size(13);
 
-    let planning_end: Element<'_, Message> = text_input("ДД.ММ.ГГГГ", &editor.planning_end)
-        .on_input(|value| Message::TeacherForm(FormMessage::PlanningEnd(value)))
-        .padding([8, 10])
-        .size(13)
-        .into();
-
     let plan_preview: Element<'_, Message> = match (
         editor
             .position_id
@@ -61,13 +55,16 @@ pub fn view<'a>(app: &'a App, editor: &'a TeacherEditor) -> Element<'a, Message>
     ) {
         (Some(position), Ok(rate_bp)) => {
             let minutes = u64::from(position.annual_hours)
-                .saturating_mul(60)
+                .saturating_mul(u64::from(crate::domain::workload::ACADEMIC_HOUR_MINUTES))
                 .saturating_mul(u64::from(rate_bp))
                 / 10_000;
-            text(format!("План: {} ч/год", minutes.div_ceil(60)))
-                .size(11)
-                .color(theme::MUTED)
-                .into()
+            text(format!(
+                "План: {} акад. ч/год",
+                minutes.div_ceil(u64::from(crate::domain::workload::ACADEMIC_HOUR_MINUTES))
+            ))
+            .size(11)
+            .color(theme::MUTED)
+            .into()
         }
         (None, _) => text("Выберите должность, чтобы рассчитать план.")
             .size(11)
@@ -132,17 +129,6 @@ pub fn view<'a>(app: &'a App, editor: &'a TeacherEditor) -> Element<'a, Message>
         section("Должность", positions.into()),
         section("Ставка", rate.into()),
         plan_preview,
-        section(
-            "Конец планирования",
-            iced::widget::column![
-                planning_end,
-                text("Оставьте пустым, чтобы расписание повторялось бессрочно.")
-                    .size(10)
-                    .color(theme::MUTED),
-            ]
-            .spacing(4)
-            .into(),
-        ),
         section("Предметы", subjects.into()),
         section("Заметка", note.into()),
         section("Цвет", palette.into()),
@@ -153,7 +139,7 @@ pub fn view<'a>(app: &'a App, editor: &'a TeacherEditor) -> Element<'a, Message>
     if editor.id.is_some() {
         let assigned = app.slot_count_for_teacher(editor.id.unwrap_or_default());
         content = content.push(
-            text(format!("Слотов с этим преподавателем: {assigned}"))
+            text(format!("Занятий с этим преподавателем: {assigned}"))
                 .size(11)
                 .color(theme::MUTED),
         );
@@ -195,7 +181,7 @@ fn footer(editor: &TeacherEditor) -> Element<'_, Message> {
     if editor.confirm_delete {
         return container(
             row![
-                text("Удалить преподавателя? Он будет снят со всех слотов.")
+                text("Удалить преподавателя? Он будет снят со всех занятий.")
                     .size(12)
                     .color(theme::DANGER),
                 space::horizontal(),

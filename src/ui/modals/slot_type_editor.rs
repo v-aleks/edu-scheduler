@@ -8,9 +8,9 @@ use crate::ui::theme;
 
 pub fn view(editor: &SlotTypeEditor) -> Element<'_, Message> {
     let title = if editor.id.is_some() {
-        "Редактирование типа слота"
+        "Редактирование типа занятия"
     } else {
-        "Новый тип слота"
+        "Новый тип занятия"
     };
     let name = text_input("Например, лекция", &editor.name)
         .on_input(|value| Message::SlotTypeForm(FormMessage::Name(value)))
@@ -25,7 +25,7 @@ pub fn view(editor: &SlotTypeEditor) -> Element<'_, Message> {
     let mut content = iced::widget::column![
         section("Название", name.into()),
         counts,
-        text("Слоты с выключенным признаком не входят в часы и дни нагрузки.")
+        text("Занятия с выключенным признаком не входят в часы и дни нагрузки.")
             .size(11)
             .color(theme::MUTED),
     ]

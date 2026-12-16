@@ -9,8 +9,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let body: Element<'_, Message> = if app.positions.is_empty() {
         empty_state(
             "Пока нет должностей",
-            "Добавьте должность и укажите годовую норму часов, чтобы рассчитывать план преподавателей.",
-            Some((strings::ADD_POSITION, Message::OpenNewPosition)),
+            "Добавьте должность и укажите годовую норму академических часов, чтобы рассчитывать план преподавателей.",
+            None,
         )
     } else {
         let mut list = iced::widget::column![].spacing(8).width(Fill);
@@ -59,7 +59,7 @@ fn position_row<'a>(app: &'a App, position: &'a Position) -> Element<'a, Message
             .spacing(2)
             .width(Fill),
             container(
-                text(format!("{} ч/год", position.annual_hours))
+                text(format!("{} акад. ч/год", position.annual_hours))
                     .size(11)
                     .color(theme::MUTED),
             )

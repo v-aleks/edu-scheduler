@@ -2,7 +2,7 @@ use iced::widget::{button, container, row, space, text};
 use iced::{Alignment, Element, Fill};
 
 use crate::app::{App, DictionaryTab, Message};
-use crate::ui::{groups, positions, slot_types, streams, subjects, teachers, theme};
+use crate::ui::{groups, locations, positions, slot_types, streams, subjects, teachers, theme};
 
 pub fn view(app: &App, tab: DictionaryTab) -> Element<'_, Message> {
     let mut tabs = row![].spacing(4).align_y(Alignment::Center);
@@ -26,6 +26,7 @@ pub fn view(app: &App, tab: DictionaryTab) -> Element<'_, Message> {
         DictionaryTab::SlotTypes => slot_types::view(app),
         DictionaryTab::Groups => groups::view(app),
         DictionaryTab::Streams => streams::view(app),
+        DictionaryTab::Locations => locations::view(app),
     };
 
     iced::widget::column![
@@ -37,6 +38,11 @@ pub fn view(app: &App, tab: DictionaryTab) -> Element<'_, Message> {
                     .color(theme::TEXT),
                 space().width(18),
                 tabs,
+                space::horizontal(),
+                button(text("Создать").size(12))
+                    .padding([8, 13])
+                    .style(theme::primary_button)
+                    .on_press(create_message(tab)),
             ]
             .align_y(Alignment::Center)
             .width(Fill),
@@ -52,4 +58,16 @@ pub fn view(app: &App, tab: DictionaryTab) -> Element<'_, Message> {
     .width(Fill)
     .height(Fill)
     .into()
+}
+
+fn create_message(tab: DictionaryTab) -> Message {
+    match tab {
+        DictionaryTab::Teachers => Message::OpenNewTeacher,
+        DictionaryTab::Subjects => Message::OpenNewSubject,
+        DictionaryTab::Positions => Message::OpenNewPosition,
+        DictionaryTab::SlotTypes => Message::OpenNewSlotType,
+        DictionaryTab::Groups => Message::OpenNewGroup,
+        DictionaryTab::Streams => Message::OpenNewStream,
+        DictionaryTab::Locations => Message::OpenNewLocation,
+    }
 }

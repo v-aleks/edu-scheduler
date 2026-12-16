@@ -8,9 +8,9 @@ use crate::ui::theme;
 pub fn view(app: &App) -> Element<'_, Message> {
     let body: Element<'_, Message> = if app.slot_types.is_empty() {
         crate::ui::modal_helpers::empty_state(
-            "Пока нет типов слотов",
+            "Пока нет типов занятий",
             "Добавьте тип и укажите, учитывается ли он в нагрузке.",
-            Some(("+ Тип слота", Message::OpenNewSlotType)),
+            None,
         )
     } else {
         let mut list = iced::widget::column![].spacing(8).width(Fill);
@@ -46,7 +46,7 @@ fn item_row<'a>(app: &'a App, slot_type: &'a SlotType) -> Element<'a, Message> {
                     .size(15)
                     .font(theme::semibold())
                     .color(theme::TEXT),
-                text(format!("Используется в {usage} слот(ах)"))
+                text(format!("Занятий с этим типом: {usage}"))
                     .size(11)
                     .color(theme::MUTED),
             ]

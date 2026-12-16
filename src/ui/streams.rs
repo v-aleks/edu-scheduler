@@ -10,7 +10,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         crate::ui::modal_helpers::empty_state(
             "Пока нет потоков",
             "Поток объединяет группы. Удаление потока не удаляет группы.",
-            Some(("+ Поток", Message::OpenNewStream)),
+            None,
         )
     } else {
         let mut list = iced::widget::column![].spacing(8).width(Fill);

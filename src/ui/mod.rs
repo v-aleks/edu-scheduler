@@ -2,6 +2,7 @@
 
 mod dictionaries;
 mod groups;
+mod locations;
 mod modal_helpers;
 pub mod modals;
 mod nav;

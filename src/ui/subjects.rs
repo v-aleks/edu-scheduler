@@ -18,7 +18,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         empty_state(
             "Пока нет предметов",
             "Добавьте предметы, чтобы выбирать их в карточке преподавателя.",
-            Some(("+ Предмет", Message::OpenNewSubject)),
+            None,
         )
     } else if subjects.is_empty() {
         empty_state(

@@ -33,8 +33,8 @@ pub fn view(editor: &PositionEditor) -> Element<'_, Message> {
 
     let mut content = iced::widget::column![
         section("Название", name.into()),
-        section("Норма часов в год", hours.into()),
-        text("Для преподавателя план = норма должности × ставка.")
+        section("Норма академических часов в год", hours.into()),
+        text("Для преподавателя план = норма должности × ставка. 1 академический час = 45 минут.")
             .size(11)
             .color(theme::MUTED),
     ]

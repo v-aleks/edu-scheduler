@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
+use chrono::{Duration, Local, NaiveDate};
 use rusqlite::{Connection, params};
 
 use crate::domain::model::Weekday;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 9;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
@@ -323,6 +324,105 @@ pub fn migrate(connection: &mut Connection) -> Result<(), MigrationError> {
         migrate_to_v5(connection)?;
     }
 
+    let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current < 6 {
+        migrate_to_v6(connection)?;
+    }
+
+    let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current < 7 {
+        migrate_to_v7(connection)?;
+    }
+
+    let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current < 8 {
+        migrate_to_v8(connection)?;
+    }
+
+    let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current < 9 {
+        migrate_to_v9(connection)?;
+    }
+
+    Ok(())
+}
+
+fn migrate_to_v9(connection: &mut Connection) -> Result<(), MigrationError> {
+    let transaction = connection.transaction()?;
+    transaction
+        .execute_batch("ALTER TABLE slots ADD COLUMN topic_number TEXT NOT NULL DEFAULT '';")?;
+    transaction.pragma_update(None, "user_version", 9)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn migrate_to_v8(connection: &mut Connection) -> Result<(), MigrationError> {
+    let transaction = connection.transaction()?;
+    transaction.execute_batch(
+        "UPDATE slots
+         SET duration_minutes = MAX(1, CAST(ROUND(duration_minutes / 45.0) AS INTEGER)) * 45;",
+    )?;
+    transaction.pragma_update(None, "user_version", 8)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn next_date_for_weekday(today: NaiveDate, weekday: Weekday) -> NaiveDate {
+    let offset = (weekday.index() as i64 - Weekday::from_date(today).index() as i64).rem_euclid(7);
+    today + Duration::days(offset)
+}
+
+fn migrate_to_v7(connection: &mut Connection) -> Result<(), MigrationError> {
+    let today = Local::now().date_naive();
+    let transaction = connection.transaction()?;
+    let recurring: Vec<(i64, i64)> = {
+        let mut statement =
+            transaction.prepare("SELECT id, weekday FROM slots WHERE once_date IS NULL")?;
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for (id, weekday_number) in recurring {
+        let weekday = Weekday::from_number(weekday_number).unwrap_or(Weekday::Monday);
+        let date = next_date_for_weekday(today, weekday);
+        transaction.execute(
+            "UPDATE slots SET once_date = ?1, weekday = ?2 WHERE id = ?3",
+            params![date.format("%Y-%m-%d").to_string(), weekday.number(), id],
+        )?;
+    }
+
+    let has_planning_end = transaction
+        .prepare("PRAGMA table_info(teachers)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .any(|column| column == "planning_end_date");
+    if has_planning_end {
+        transaction.execute_batch("ALTER TABLE teachers DROP COLUMN planning_end_date;")?;
+    }
+
+    transaction.pragma_update(None, "user_version", 7)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn migrate_to_v6(connection: &mut Connection) -> Result<(), MigrationError> {
+    let transaction = connection.transaction()?;
+    transaction.execute_batch(
+        "CREATE TABLE locations (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+           updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+         );
+         CREATE UNIQUE INDEX idx_locations_name ON locations(name);
+         ALTER TABLE slots
+           ADD COLUMN location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL;
+         CREATE INDEX idx_slots_location ON slots(location_id);
+         ALTER TABLE slots DROP COLUMN title;",
+    )?;
+    transaction.pragma_update(None, "user_version", 6)?;
+    transaction.commit()?;
     Ok(())
 }
 
@@ -365,12 +465,12 @@ mod tests {
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN
                  ('teachers', 'slots', 'slot_teachers', 'subjects', 'teacher_subjects',
-                  'positions', 'slot_types', 'streams', 'groups', 'slot_groups', 'slot_controls')",
+                  'positions', 'slot_types', 'streams', 'groups', 'slot_groups', 'slot_controls', 'locations')",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(tables, 11);
+        assert_eq!(tables, 12);
         let types: i64 = connection
             .query_row("SELECT COUNT(*) FROM slot_types", [], |row| row.get(0))
             .unwrap();
@@ -409,24 +509,20 @@ mod tests {
 
         migrate(&mut connection).unwrap();
 
-        let rows: Vec<(i64, i64, i64, i64, String)> = connection
-            .prepare("SELECT weekday, order_index, duration_minutes, type_id, title FROM slots ORDER BY id")
+        let rows: Vec<(i64, i64, i64, i64)> = connection
+            .prepare(
+                "SELECT weekday, order_index, duration_minutes, type_id FROM slots ORDER BY id",
+            )
             .unwrap()
             .query_map([], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].0, rows[0].1, rows[0].2), (1, 1, 90));
-        assert_eq!((rows[1].0, rows[1].1, rows[1].2), (1, 1, 30));
+        assert_eq!((rows[1].0, rows[1].1, rows[1].2), (1, 1, 45));
         assert!(rows[0].3 != rows[1].3);
         let link: i64 = connection
             .query_row("SELECT COUNT(*) FROM slot_teachers", [], |row| row.get(0))
@@ -476,8 +572,9 @@ mod tests {
         let mut connection = Connection::open_in_memory().unwrap();
         connection
             .execute_batch(
-                "CREATE TABLE slots (id INTEGER PRIMARY KEY, weekday INTEGER);
-                 INSERT INTO slots (id, weekday) VALUES (1, 6);",
+                "CREATE TABLE slots (id INTEGER PRIMARY KEY, weekday INTEGER, title TEXT NOT NULL DEFAULT '', duration_minutes INTEGER NOT NULL DEFAULT 90);
+                 INSERT INTO slots (id, weekday) VALUES (1, 6);
+                 CREATE TABLE teachers (id INTEGER PRIMARY KEY, planning_end_date TEXT);",
             )
             .unwrap();
         connection.pragma_update(None, "user_version", 4).unwrap();
@@ -488,12 +585,35 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        let once_date: Option<String> = connection
-            .query_row("SELECT once_date FROM slots WHERE id = 1", [], |row| {
-                row.get(0)
-            })
+        let (once_date, location_id): (Option<String>, Option<i64>) = connection
+            .query_row(
+                "SELECT once_date, location_id FROM slots WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .unwrap();
-        assert_eq!(once_date, None);
+        assert!(once_date.is_some());
+        assert_eq!(location_id, None);
+        let has_title = connection
+            .prepare("PRAGMA table_info(slots)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .iter()
+            .any(|column| column == "title");
+        assert!(!has_title);
+        let has_planning_end = connection
+            .prepare("PRAGMA table_info(teachers)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .iter()
+            .any(|column| column == "planning_end_date");
+        assert!(!has_planning_end);
     }
 
     #[test]

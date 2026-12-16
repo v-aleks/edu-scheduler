@@ -6,12 +6,12 @@ use chrono::{Datelike, Local, NaiveDate};
 use crate::db::Database;
 use crate::domain::date::{format_date_input, month_grid, week_dates};
 use crate::domain::model::{
-    Group, GroupId, Position, PositionId, Slot, SlotControl, SlotId, SlotType, SlotTypeId, Stream,
-    StreamId, Subject, SubjectId, Teacher, TeacherId, Weekday,
+    Group, GroupId, Location, LocationId, Position, PositionId, Slot, SlotControl, SlotId,
+    SlotType, SlotTypeId, Stream, StreamId, Subject, SubjectId, Teacher, TeacherId, Weekday,
 };
 use crate::domain::validation::{
-    GroupDraft, PositionDraft, SlotDraft, SlotTypeDraft, StreamDraft, SubjectDraft, TeacherDraft,
-    ValidatedSubject, format_rate_value, validate_subject_draft,
+    GroupDraft, LocationDraft, PositionDraft, SlotDraft, SlotTypeDraft, StreamDraft, SubjectDraft,
+    TeacherDraft, ValidatedSubject, format_rate_value, validate_subject_draft,
 };
 use crate::domain::workload::{TeacherWorkload, last_control_date};
 
@@ -35,16 +35,18 @@ pub enum DictionaryTab {
     SlotTypes,
     Groups,
     Streams,
+    Locations,
 }
 
 impl DictionaryTab {
-    pub const ALL: [DictionaryTab; 6] = [
+    pub const ALL: [DictionaryTab; 7] = [
         DictionaryTab::Teachers,
         DictionaryTab::Subjects,
         DictionaryTab::Positions,
         DictionaryTab::SlotTypes,
         DictionaryTab::Groups,
         DictionaryTab::Streams,
+        DictionaryTab::Locations,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -52,9 +54,10 @@ impl DictionaryTab {
             DictionaryTab::Teachers => "Преподаватели",
             DictionaryTab::Subjects => "Предметы",
             DictionaryTab::Positions => "Должности",
-            DictionaryTab::SlotTypes => "Типы слотов",
+            DictionaryTab::SlotTypes => "Типы занятий",
             DictionaryTab::Groups => "Группы",
             DictionaryTab::Streams => "Потоки",
+            DictionaryTab::Locations => "Места проведения",
         }
     }
 }
@@ -78,6 +81,8 @@ pub enum Modal {
     SlotType(SlotTypeEditor),
     Group(GroupEditor),
     Stream(StreamEditor),
+    Location(LocationEditor),
+    Export(ExportEditor),
     Day(DayPanel),
     ConfirmDeleteTeacher(ConfirmDeleteTeacher),
     ConfirmDeleteSubject(ConfirmDeleteSubject),
@@ -93,13 +98,13 @@ pub struct DayPanel {
 pub struct SlotEditor {
     pub id: Option<SlotId>,
     pub weekday: Weekday,
-    pub not_repeating: bool,
     pub once_date: String,
     pub order: String,
     pub type_id: Option<SlotTypeId>,
     pub duration: String,
     pub rating: String,
-    pub title: String,
+    pub location_id: Option<LocationId>,
+    pub topic_number: String,
     pub description: String,
     pub selected_teachers: BTreeSet<TeacherId>,
     pub selected_groups: BTreeSet<GroupId>,
@@ -113,7 +118,6 @@ pub struct TeacherEditor {
     pub selected_subjects: BTreeSet<SubjectId>,
     pub position_id: Option<PositionId>,
     pub rate: String,
-    pub planning_end: String,
     pub note: String,
     pub color: String,
     pub error: Option<String>,
@@ -153,6 +157,18 @@ pub struct GroupEditor {
 
 pub struct StreamEditor {
     pub id: Option<StreamId>,
+    pub name: String,
+    pub error: Option<String>,
+    pub confirm_delete: bool,
+}
+
+pub struct ExportEditor {
+    pub path: String,
+    pub error: Option<String>,
+}
+
+pub struct LocationEditor {
+    pub id: Option<LocationId>,
     pub name: String,
     pub error: Option<String>,
     pub confirm_delete: bool,
@@ -232,6 +248,34 @@ impl std::fmt::Display for StreamChoice {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocationChoice {
+    pub id: Option<LocationId>,
+    pub label: String,
+}
+
+impl LocationChoice {
+    pub fn none() -> Self {
+        Self {
+            id: None,
+            label: "Без места проведения".to_string(),
+        }
+    }
+
+    pub fn location(location: &Location) -> Self {
+        Self {
+            id: Some(location.id),
+            label: location.name.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for LocationChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
 pub struct App {
     pub(crate) db: Option<Database>,
     pub(crate) db_path: PathBuf,
@@ -242,6 +286,7 @@ pub struct App {
     pub(crate) slot_types: Vec<SlotType>,
     pub(crate) streams: Vec<Stream>,
     pub(crate) groups: Vec<Group>,
+    pub(crate) locations: Vec<Location>,
     pub(crate) slots: Vec<Slot>,
     pub(crate) controls: Vec<SlotControl>,
     pub(crate) workload_year: i32,
@@ -291,6 +336,7 @@ impl App {
             slot_types: Vec::new(),
             streams: Vec::new(),
             groups: Vec::new(),
+            locations: Vec::new(),
             slots: Vec::new(),
             controls: Vec::new(),
             workload_year: now.year(),
@@ -324,6 +370,7 @@ impl App {
             slot_types: Vec::new(),
             streams: Vec::new(),
             groups: Vec::new(),
+            locations: Vec::new(),
             slots: Vec::new(),
             controls: Vec::new(),
             workload_year: now.year(),
@@ -367,6 +414,7 @@ impl App {
         self.slot_types = database.slot_types().map_err(|e| e.to_string())?;
         self.streams = database.streams().map_err(|e| e.to_string())?;
         self.groups = database.groups().map_err(|e| e.to_string())?;
+        self.locations = database.locations().map_err(|e| e.to_string())?;
         self.slots = database.slots().map_err(|e| e.to_string())?;
         self.controls = database.slot_controls().map_err(|e| e.to_string())?;
         Ok(())
@@ -416,6 +464,34 @@ impl App {
     }
     pub(crate) fn group(&self, id: GroupId) -> Option<&Group> {
         self.groups.iter().find(|group| group.id == id)
+    }
+    pub(crate) fn location(&self, id: LocationId) -> Option<&Location> {
+        self.locations.iter().find(|location| location.id == id)
+    }
+
+    pub(crate) fn slot_group_label(&self, slot: &Slot) -> String {
+        let names: Vec<&str> = slot
+            .group_ids
+            .iter()
+            .filter_map(|id| self.group(*id).map(|group| group.name.as_str()))
+            .collect();
+        if names.is_empty() {
+            "Без группы".to_string()
+        } else {
+            names.join(", ")
+        }
+    }
+
+    pub(crate) fn location_choices(&self) -> Vec<LocationChoice> {
+        let mut choices = vec![LocationChoice::none()];
+        choices.extend(self.locations.iter().map(LocationChoice::location));
+        choices
+    }
+
+    pub(crate) fn current_location_choice(&self, id: Option<LocationId>) -> LocationChoice {
+        id.and_then(|id| self.location(id))
+            .map(LocationChoice::location)
+            .unwrap_or_else(LocationChoice::none)
     }
 
     pub(crate) fn teacher_subject_names(&self, teacher: &Teacher) -> Vec<&str> {
@@ -526,6 +602,20 @@ impl App {
         self.slots.iter().filter(|s| s.has_group(id)).count()
     }
 
+    pub(crate) fn location_name_exists(&self, name: &str, excluding: Option<LocationId>) -> bool {
+        let name = name.trim().to_lowercase();
+        self.locations
+            .iter()
+            .any(|l| Some(l.id) != excluding && l.name.trim().to_lowercase() == name)
+    }
+
+    pub(crate) fn location_usage(&self, id: LocationId) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| slot.location_id == Some(id))
+            .count()
+    }
+
     pub(crate) fn stream_group_count(&self, id: StreamId) -> usize {
         self.groups
             .iter()
@@ -574,10 +664,7 @@ impl App {
 
     /// Slots of a teacher on a concrete date, ordered by the slot order.
     pub(crate) fn day_slots(&self, teacher_id: TeacherId, date: NaiveDate) -> Vec<&Slot> {
-        let Some(teacher) = self.teacher(teacher_id) else {
-            return Vec::new();
-        };
-        if !teacher.is_active_on(date) {
+        if self.teacher(teacher_id).is_none() {
             return Vec::new();
         }
         let mut slots: Vec<&Slot> = self
@@ -601,16 +688,10 @@ impl App {
         &mut self,
         prefill: Option<(Weekday, Option<TeacherId>, Option<NaiveDate>)>,
     ) {
-        let (weekday, teacher_id, date) =
+        let (_, teacher_id, date) =
             prefill.unwrap_or((Weekday::from_date(self.anchor), None, None));
-        let weekday = date.map(Weekday::from_date).unwrap_or(weekday);
-        let order_date = date.unwrap_or(
-            self.anchor
-                + chrono::Duration::days(
-                    (weekday.index() as i64 - Weekday::from_date(self.anchor).index() as i64)
-                        .rem_euclid(7),
-                ),
-        );
+        let order_date = date.unwrap_or(self.anchor);
+        let weekday = Weekday::from_date(order_date);
         let order = match teacher_id {
             Some(teacher_id) => match self.first_free_order_on(order_date, teacher_id) {
                 Some(order) => order.to_string(),
@@ -634,13 +715,13 @@ impl App {
         self.modal = Some(Modal::Slot(SlotEditor {
             id: None,
             weekday,
-            not_repeating: date.is_some(),
-            once_date: date.map(format_date_input).unwrap_or_default(),
+            once_date: format_date_input(order_date),
             order,
             type_id,
-            duration: "90".to_string(),
+            duration: "2".to_string(),
             rating: String::new(),
-            title: String::new(),
+            location_id: None,
+            topic_number: String::new(),
             description: String::new(),
             selected_teachers,
             selected_groups: BTreeSet::new(),
@@ -651,19 +732,22 @@ impl App {
 
     pub(crate) fn open_slot(&mut self, id: SlotId) {
         let Some(slot) = self.slots.iter().find(|slot| slot.id == id) else {
-            self.set_banner("Слот больше не существует");
+            self.set_banner("Занятие больше не существует");
             return;
         };
         self.modal = Some(Modal::Slot(SlotEditor {
             id: Some(slot.id),
             weekday: slot.weekday,
-            not_repeating: !slot.is_recurring(),
-            once_date: slot.once_date.map(format_date_input).unwrap_or_default(),
+            once_date: slot
+                .once_date
+                .map(format_date_input)
+                .unwrap_or_else(|| format_date_input(self.anchor)),
             order: slot.order_index.to_string(),
             type_id: Some(slot.type_id),
-            duration: slot.duration_minutes.to_string(),
+            duration: ((slot.duration_minutes + 22) / 45).max(1).to_string(),
             rating: slot.rating.map(|r| r.to_string()).unwrap_or_default(),
-            title: slot.title.clone(),
+            location_id: slot.location_id,
+            topic_number: slot.topic_number.clone(),
             description: slot.description.clone(),
             selected_teachers: slot.teacher_ids.iter().copied().collect(),
             selected_groups: slot.group_ids.iter().copied().collect(),
@@ -690,7 +774,6 @@ impl App {
             selected_subjects: BTreeSet::new(),
             position_id: None,
             rate: "1".to_string(),
-            planning_end: String::new(),
             note: String::new(),
             color,
             error: None,
@@ -709,10 +792,6 @@ impl App {
             selected_subjects: teacher.subject_ids.iter().copied().collect(),
             position_id: teacher.position_id,
             rate: format_rate_value(teacher.rate_bp),
-            planning_end: teacher
-                .planning_end_date
-                .map(format_date_input)
-                .unwrap_or_default(),
             note: teacher.note.clone(),
             color: teacher.color.clone(),
             error: None,
@@ -814,7 +893,7 @@ impl App {
 
     pub(crate) fn open_slot_type(&mut self, id: SlotTypeId) {
         let Some(slot_type) = self.slot_type(id) else {
-            self.set_banner("Тип слота больше не существует");
+            self.set_banner("Тип занятия больше не существует");
             return;
         };
         self.modal = Some(Modal::SlotType(SlotTypeEditor {
@@ -843,6 +922,40 @@ impl App {
         self.modal = Some(Modal::Stream(StreamEditor {
             id: Some(stream.id),
             name: stream.name.clone(),
+            error: None,
+            confirm_delete: false,
+        }));
+    }
+
+    pub(crate) fn open_export(&mut self) {
+        let directory = directories::UserDirs::new()
+            .and_then(|dirs| dirs.download_dir().map(PathBuf::from))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let filename = format!("raspisanie-{}.xlsx", Local::now().format("%Y-%m-%d"));
+        self.modal = Some(Modal::Export(ExportEditor {
+            path: directory.join(filename).display().to_string(),
+            error: None,
+        }));
+    }
+
+    pub(crate) fn open_new_location(&mut self) {
+        self.modal = Some(Modal::Location(LocationEditor {
+            id: None,
+            name: String::new(),
+            error: None,
+            confirm_delete: false,
+        }));
+    }
+
+    pub(crate) fn open_location(&mut self, id: LocationId) {
+        let Some(location) = self.location(id) else {
+            self.set_banner("Место проведения больше не существует");
+            return;
+        };
+        self.modal = Some(Modal::Location(LocationEditor {
+            id: Some(location.id),
+            name: location.name.clone(),
             error: None,
             confirm_delete: false,
         }));
@@ -884,13 +997,13 @@ impl App {
         SlotDraft {
             id: editor.id,
             weekday: editor.weekday,
-            not_repeating: editor.not_repeating,
             once_date: editor.once_date.clone(),
             order: editor.order.clone(),
             type_id: editor.type_id,
             duration: editor.duration.clone(),
             rating: editor.rating.clone(),
-            title: editor.title.clone(),
+            location_id: editor.location_id,
+            topic_number: editor.topic_number.clone(),
             description: editor.description.clone(),
             teacher_ids: editor.selected_teachers.iter().copied().collect(),
             group_ids: editor.selected_groups.iter().copied().collect(),
@@ -904,7 +1017,6 @@ impl App {
             subject_ids: editor.selected_subjects.iter().copied().collect(),
             position_id: editor.position_id,
             rate: editor.rate.clone(),
-            planning_end: editor.planning_end.clone(),
             note: editor.note.clone(),
             color: editor.color.clone(),
         }
@@ -935,6 +1047,13 @@ impl App {
 
     pub(crate) fn stream_draft(editor: &StreamEditor) -> StreamDraft {
         StreamDraft {
+            id: editor.id,
+            name: editor.name.clone(),
+        }
+    }
+
+    pub(crate) fn location_draft(editor: &LocationEditor) -> LocationDraft {
+        LocationDraft {
             id: editor.id,
             name: editor.name.clone(),
         }

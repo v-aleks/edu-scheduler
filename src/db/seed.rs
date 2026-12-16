@@ -1,9 +1,11 @@
-use chrono::{Datelike, NaiveDate};
+use chrono::{Duration, NaiveDate};
 
 use crate::db::{Database, DbError};
-use crate::domain::model::{Position, Slot, SlotType, Subject, Teacher, Weekday};
+use crate::domain::date::week_start;
+use crate::domain::model::{Group, Location, Position, Slot, SlotType, Subject, Teacher, Weekday};
 use crate::domain::validation::{
-    SlotCandidate, ValidatedPosition, ValidatedSubject, ValidatedTeacher,
+    SlotCandidate, ValidatedGroup, ValidatedLocation, ValidatedPosition, ValidatedSubject,
+    ValidatedTeacher,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -11,12 +13,19 @@ pub struct SeedReport {
     pub positions: usize,
     pub subjects: usize,
     pub teachers: usize,
+    pub locations: usize,
+    pub groups: usize,
     pub slots: usize,
 }
 
 impl SeedReport {
     pub fn is_empty(&self) -> bool {
-        self.positions == 0 && self.subjects == 0 && self.teachers == 0 && self.slots == 0
+        self.positions == 0
+            && self.subjects == 0
+            && self.teachers == 0
+            && self.locations == 0
+            && self.groups == 0
+            && self.slots == 0
     }
 }
 
@@ -25,6 +34,8 @@ pub fn seed_demo(database: &mut Database, today: NaiveDate) -> Result<SeedReport
     let mut positions = database.positions()?;
     let mut subjects = database.subjects()?;
     let mut teachers = database.teachers()?;
+    let mut locations = database.locations()?;
+    let mut groups = database.groups()?;
     let slot_types: Vec<SlotType> = database.slot_types()?;
     let mut slots = database.slots()?;
     let lesson_type = slot_types
@@ -49,9 +60,18 @@ pub fn seed_demo(database: &mut Database, today: NaiveDate) -> Result<SeedReport
     let math = ensure_subject(database, &mut subjects, &mut report, "Математика")?;
     let physics = ensure_subject(database, &mut subjects, &mut report, "Физика")?;
     let informatics = ensure_subject(database, &mut subjects, &mut report, "Информатика")?;
-
-    let year_end = NaiveDate::from_ymd_opt(today.year(), 12, 31).unwrap_or(today);
-    let mid_year = today + chrono::Duration::days(180);
+    let room_101 = ensure_location(database, &mut locations, &mut report, "Аудитория 101")?;
+    let room_102 = ensure_location(database, &mut locations, &mut report, "Аудитория 102")?;
+    let lab_204 = ensure_location(database, &mut locations, &mut report, "Лаборатория 204")?;
+    let class_305 = ensure_location(
+        database,
+        &mut locations,
+        &mut report,
+        "Компьютерный класс 305",
+    )?;
+    let group_is21 = ensure_group(database, &mut groups, &mut report, "ИС-21")?;
+    let group_is22 = ensure_group(database, &mut groups, &mut report, "ИС-22")?;
+    let group_pm21 = ensure_group(database, &mut groups, &mut report, "ПМ-21")?;
 
     let ivanov = ensure_teacher(
         database,
@@ -62,7 +82,6 @@ pub fn seed_demo(database: &mut Database, today: NaiveDate) -> Result<SeedReport
             vec![math, physics],
             Some(docent),
             10_000,
-            Some(year_end),
             "Куратор направления",
             "#2563EB",
         ),
@@ -76,7 +95,6 @@ pub fn seed_demo(database: &mut Database, today: NaiveDate) -> Result<SeedReport
             vec![informatics],
             Some(docent),
             5_000,
-            Some(mid_year),
             "Ведёт профильные группы",
             "#059669",
         ),
@@ -90,7 +108,6 @@ pub fn seed_demo(database: &mut Database, today: NaiveDate) -> Result<SeedReport
             vec![math, informatics],
             Some(senior),
             12_500,
-            None,
             "Совмещает преподавание и методическую работу",
             "#D97706",
         ),
@@ -98,10 +115,17 @@ pub fn seed_demo(database: &mut Database, today: NaiveDate) -> Result<SeedReport
 
     let mut ensure = |weekday: Weekday,
                       order: u8,
-                      title: &str,
+                      location_id: Option<i64>,
                       description: &str,
                       teacher_ids: Vec<i64>,
+                      group_ids: Vec<i64>,
                       type_id: i64| {
+        let date = week_start(today) + Duration::days(weekday.index() as i64);
+        let topic_number = if type_id == lesson_type {
+            format!("{}.{}", weekday.index() + 1, order)
+        } else {
+            String::new()
+        };
         ensure_slot(
             database,
             &mut slots,
@@ -109,67 +133,82 @@ pub fn seed_demo(database: &mut Database, today: NaiveDate) -> Result<SeedReport
             SlotCandidate {
                 id: None,
                 weekday,
-                once_date: None,
+                once_date: Some(date),
                 order_index: order,
                 type_id,
                 duration_minutes: 90,
                 rating: None,
-                title: title.to_string(),
+                location_id,
+                topic_number,
                 description: description.to_string(),
                 teacher_ids,
-                group_ids: Vec::new(),
+                group_ids,
             },
         )
     };
     ensure(
         Weekday::Monday,
         1,
-        "Математика",
-        "Аудитория 101",
+        Some(room_101),
+        "Практическое занятие",
         vec![ivanov],
+        vec![group_is21],
         lesson_type,
     )?;
     ensure(
         Weekday::Monday,
         2,
-        "Физика",
-        "Лаборатория 204",
+        Some(lab_204),
+        "Лабораторная работа",
         vec![ivanov],
+        vec![group_is22],
         lesson_type,
     )?;
     ensure(
         Weekday::Tuesday,
         1,
-        "Информатика",
-        "Компьютерный класс 305",
+        Some(class_305),
+        "Компьютерный практикум",
         vec![petrova],
+        vec![group_is21],
         lesson_type,
     )?;
     ensure(
         Weekday::Wednesday,
         1,
-        "Математика",
-        "Аудитория 102",
+        Some(room_102),
+        "Лекция",
         vec![sidorov],
+        vec![group_pm21],
         lesson_type,
     )?;
     ensure(
         Weekday::Thursday,
         1,
-        "Информатика",
-        "Компьютерный класс 305",
+        Some(class_305),
+        "Практикум",
         vec![petrova],
+        vec![group_is22],
         lesson_type,
     )?;
     ensure(
         Weekday::Friday,
         1,
-        "Физика",
-        "Лаборатория 204",
+        Some(lab_204),
+        "Лабораторная работа",
         vec![sidorov],
+        vec![group_pm21],
         lesson_type,
     )?;
-    ensure(Weekday::Friday, 2, "Перемена", "", Vec::new(), break_type)?;
+    ensure(
+        Weekday::Friday,
+        2,
+        None,
+        "",
+        Vec::new(),
+        Vec::new(),
+        break_type,
+    )?;
 
     Ok(report)
 }
@@ -229,6 +268,60 @@ fn ensure_subject(
     Ok(id)
 }
 
+fn ensure_location(
+    database: &mut Database,
+    locations: &mut Vec<Location>,
+    report: &mut SeedReport,
+    name: &str,
+) -> Result<i64, DbError> {
+    if let Some(location) = locations
+        .iter()
+        .find(|location| location.name.eq_ignore_ascii_case(name))
+    {
+        return Ok(location.id);
+    }
+    let id = database.save_location(&ValidatedLocation {
+        id: None,
+        name: name.to_string(),
+    })?;
+    locations.push(Location {
+        id,
+        name: name.to_string(),
+        created_at: String::new(),
+        updated_at: String::new(),
+    });
+    report.locations += 1;
+    Ok(id)
+}
+
+fn ensure_group(
+    database: &mut Database,
+    groups: &mut Vec<Group>,
+    report: &mut SeedReport,
+    name: &str,
+) -> Result<i64, DbError> {
+    if let Some(group) = groups
+        .iter()
+        .find(|group| group.name.eq_ignore_ascii_case(name))
+    {
+        return Ok(group.id);
+    }
+    let id = database.save_group(&ValidatedGroup {
+        id: None,
+        name: name.to_string(),
+        stream_id: None,
+    })?;
+    groups.push(Group {
+        id,
+        name: name.to_string(),
+        stream_id: None,
+        created_at: String::new(),
+        updated_at: String::new(),
+    });
+    report.groups += 1;
+    Ok(id)
+}
+
 fn ensure_teacher(
     database: &mut Database,
     teachers: &mut Vec<Teacher>,
@@ -249,7 +342,6 @@ fn ensure_teacher(
         subject_ids: demo.subject_ids.clone(),
         position_id: demo.position_id,
         rate_bp: demo.rate_bp,
-        planning_end_date: demo.planning_end_date,
         note: demo.note.clone(),
         color: demo.color.clone(),
         created_at: String::new(),
@@ -269,7 +361,7 @@ fn ensure_slot(
         slot.weekday == candidate.weekday
             && slot.order_index == candidate.order_index
             && slot.type_id == candidate.type_id
-            && slot.title.eq_ignore_ascii_case(&candidate.title)
+            && slot.location_id == candidate.location_id
     });
     if exists {
         return Ok(());
@@ -283,7 +375,8 @@ fn ensure_slot(
         type_id: candidate.type_id,
         duration_minutes: candidate.duration_minutes,
         rating: candidate.rating,
-        title: candidate.title,
+        location_id: candidate.location_id,
+        topic_number: candidate.topic_number,
         description: candidate.description,
         teacher_ids: candidate.teacher_ids,
         group_ids: candidate.group_ids,
@@ -299,7 +392,6 @@ fn teacher(
     subject_ids: Vec<i64>,
     position_id: Option<i64>,
     rate_bp: u32,
-    planning_end_date: Option<NaiveDate>,
     note: &str,
     color: &str,
 ) -> ValidatedTeacher {
@@ -309,7 +401,6 @@ fn teacher(
         subject_ids,
         position_id,
         rate_bp,
-        planning_end_date,
         note: note.to_string(),
         color: color.to_string(),
     }
@@ -330,6 +421,8 @@ mod tests {
                 positions: 2,
                 subjects: 3,
                 teachers: 3,
+                locations: 4,
+                groups: 3,
                 slots: 7,
             }
         );

@@ -1,8 +1,10 @@
 use chrono::NaiveDate;
 
-use crate::app::state::{CalendarView, DictionaryTab, PositionChoice, StreamChoice};
+use crate::app::state::{
+    CalendarView, DictionaryTab, LocationChoice, PositionChoice, StreamChoice,
+};
 use crate::domain::model::{
-    GroupId, PositionId, SlotId, SlotTypeId, StreamId, SubjectId, TeacherId, Weekday,
+    GroupId, LocationId, PositionId, SlotId, SlotTypeId, StreamId, SubjectId, TeacherId, Weekday,
 };
 
 #[derive(Debug, Clone)]
@@ -54,6 +56,11 @@ pub enum Message {
     EditStream(StreamId),
     AskDeleteStream(StreamId),
     DeleteStream(StreamId),
+    OpenExport,
+    OpenNewLocation,
+    EditLocation(LocationId),
+    AskDeleteLocation(LocationId),
+    DeleteLocation(LocationId),
     CloseModal,
     DismissBanner,
     TeacherSearch(String),
@@ -65,6 +72,8 @@ pub enum Message {
     SlotTypeForm(SlotTypeFormMessage),
     GroupForm(GroupFormMessage),
     StreamForm(StreamFormMessage),
+    LocationForm(LocationFormMessage),
+    ExportForm(ExportFormMessage),
     RetryStartup,
     Quit,
     ScreenshotTick,
@@ -75,13 +84,13 @@ pub enum Message {
 #[derive(Debug, Clone)]
 pub enum SlotFormMessage {
     Weekday(Weekday),
-    NotRepeating(bool),
     OnceDate(String),
     Order(String),
     Type(SlotTypeId),
     Duration(String),
     Rating(String),
-    Title(String),
+    Location(LocationChoice),
+    TopicNumber(String),
     Description(String),
     ToggleTeacher(TeacherId),
     ToggleGroup(GroupId),
@@ -100,7 +109,6 @@ pub enum TeacherFormMessage {
     ToggleSubject(SubjectId),
     Position(PositionChoice),
     Rate(String),
-    PlanningEnd(String),
     Save,
     Cancel,
     RequestDelete,
@@ -159,4 +167,21 @@ pub enum StreamFormMessage {
     RequestDelete,
     ConfirmDelete,
     CancelDelete,
+}
+
+#[derive(Debug, Clone)]
+pub enum LocationFormMessage {
+    Name(String),
+    Save,
+    Cancel,
+    RequestDelete,
+    ConfirmDelete,
+    CancelDelete,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExportFormMessage {
+    Path(String),
+    Save,
+    Cancel,
 }

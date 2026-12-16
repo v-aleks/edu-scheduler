@@ -10,7 +10,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         crate::ui::modal_helpers::empty_state(
             "Пока нет групп",
             "Добавьте группу и при необходимости укажите поток.",
-            Some(("+ Группа", Message::OpenNewGroup)),
+            None,
         )
     } else {
         let mut list = iced::widget::column![].spacing(8).width(Fill);

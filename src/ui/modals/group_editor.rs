@@ -28,7 +28,7 @@ pub fn view<'a>(app: &'a App, editor: &'a GroupEditor) -> Element<'a, Message> {
     let mut content = iced::widget::column![
         section("Название", name.into()),
         section("Поток", streams.into()),
-        text("Группу можно назначить в слот в редакторе слота.")
+        text("Группу можно назначить в занятие в редакторе занятия.")
             .size(11)
             .color(theme::MUTED),
     ]

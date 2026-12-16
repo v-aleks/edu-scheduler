@@ -5,14 +5,15 @@ use std::time::Duration;
 
 use crate::domain::date::shift_month;
 use crate::domain::validation::{
-    find_conflicts, validate_group_draft, validate_position_draft, validate_slot_type_draft,
-    validate_stream_draft, validate_teacher_draft, validation_message,
+    find_conflicts, validate_group_draft, validate_location_draft, validate_position_draft,
+    validate_slot_type_draft, validate_stream_draft, validate_teacher_draft, validation_message,
 };
 
 use super::App;
 use super::message::{
-    GroupFormMessage, Message, PositionFormMessage, SlotFormMessage, SlotTypeFormMessage,
-    StreamFormMessage, SubjectFormMessage, TeacherFormMessage,
+    ExportFormMessage, GroupFormMessage, LocationFormMessage, Message, PositionFormMessage,
+    SlotFormMessage, SlotTypeFormMessage, StreamFormMessage, SubjectFormMessage,
+    TeacherFormMessage,
 };
 use super::state::{CalendarView, Modal, Screen};
 
@@ -107,6 +108,11 @@ impl App {
             Message::EditStream(id) => self.open_stream(id),
             Message::AskDeleteStream(id) => self.ask_delete_stream(id),
             Message::DeleteStream(id) => self.delete_stream(id),
+            Message::OpenExport => self.open_export(),
+            Message::OpenNewLocation => self.open_new_location(),
+            Message::EditLocation(id) => self.open_location(id),
+            Message::AskDeleteLocation(id) => self.ask_delete_location(id),
+            Message::DeleteLocation(id) => self.delete_location(id),
             Message::CloseModal => self.modal = None,
             Message::DismissBanner => self.banner = None,
             Message::TeacherSearch(value) => self.teacher_search = value,
@@ -118,6 +124,8 @@ impl App {
             Message::SlotTypeForm(form_message) => self.update_slot_type_form(form_message),
             Message::GroupForm(form_message) => self.update_group_form(form_message),
             Message::StreamForm(form_message) => self.update_stream_form(form_message),
+            Message::LocationForm(form_message) => self.update_location_form(form_message),
+            Message::ExportForm(form_message) => self.update_export_form(form_message),
             Message::RetryStartup => self.retry_boot(),
             Message::Quit => return iced::exit(),
             Message::ScreenshotTick => {
@@ -187,11 +195,11 @@ impl App {
 
     fn toggle_control(&mut self, slot_id: i64, date: NaiveDate) {
         let Some(slot) = self.slots.iter().find(|slot| slot.id == slot_id) else {
-            self.set_banner("Слот больше не существует");
+            self.set_banner("Занятие больше не существует");
             return;
         };
         if !slot.occurs_on(date) {
-            self.set_banner("Слот не проводится в выбранный день");
+            self.set_banner("Занятие не проводится в выбранный день");
             return;
         }
         if date > self.today() {
@@ -214,7 +222,6 @@ impl App {
     }
 
     fn update_slot_form(&mut self, message: SlotFormMessage) {
-        let today = self.today();
         let Some(Modal::Slot(editor)) = &mut self.modal else {
             return;
         };
@@ -223,25 +230,13 @@ impl App {
                 editor.weekday = value;
                 editor.error = None;
             }
-            SlotFormMessage::NotRepeating(value) => {
-                editor.not_repeating = value;
-                if value {
-                    let current_date = crate::domain::date::parse_date_input(&editor.once_date)
-                        .ok()
-                        .flatten();
-                    let matches_weekday = current_date.is_some_and(|date| {
-                        crate::domain::model::Weekday::from_date(date) == editor.weekday
-                    });
-                    if !matches_weekday {
-                        editor.once_date = crate::domain::date::format_date_input(
-                            next_date_for_weekday(today, editor.weekday),
-                        );
-                    }
-                }
-                editor.error = None;
-            }
             SlotFormMessage::OnceDate(value) => {
                 editor.once_date = value;
+                editor.weekday = crate::domain::date::parse_date_input(&editor.once_date)
+                    .ok()
+                    .flatten()
+                    .map(crate::domain::model::Weekday::from_date)
+                    .unwrap_or(editor.weekday);
                 editor.error = None;
             }
             SlotFormMessage::Order(value) => {
@@ -260,8 +255,12 @@ impl App {
                 editor.rating = value;
                 editor.error = None;
             }
-            SlotFormMessage::Title(value) => {
-                editor.title = value;
+            SlotFormMessage::Location(choice) => {
+                editor.location_id = choice.id;
+                editor.error = None;
+            }
+            SlotFormMessage::TopicNumber(value) => {
+                editor.topic_number = value;
                 editor.error = None;
             }
             SlotFormMessage::Description(value) => {
@@ -293,7 +292,12 @@ impl App {
             return;
         };
         let draft = App::slot_draft(&editor);
-        let candidate = match draft.validate(&self.teachers, &self.groups, &self.slot_types) {
+        let candidate = match draft.validate(
+            &self.teachers,
+            &self.groups,
+            &self.slot_types,
+            &self.locations,
+        ) {
             Ok(candidate) => candidate,
             Err(errors) => {
                 editor.error = Some(validation_message(&errors));
@@ -373,7 +377,6 @@ impl App {
             TeacherFormMessage::Note(value) => editor.note = value,
             TeacherFormMessage::Position(choice) => editor.position_id = choice.id,
             TeacherFormMessage::Rate(value) => editor.rate = value,
-            TeacherFormMessage::PlanningEnd(value) => editor.planning_end = value,
             TeacherFormMessage::Color(color) => editor.color = color,
             TeacherFormMessage::Save => {
                 self.save_teacher();
@@ -657,7 +660,7 @@ impl App {
             }
         };
         if self.slot_type_name_exists(&validated.name, validated.id) {
-            editor.error = Some("Тип слота с таким названием уже существует".to_string());
+            editor.error = Some("Тип занятия с таким названием уже существует".to_string());
             self.modal = Some(Modal::SlotType(editor));
             return;
         }
@@ -712,7 +715,7 @@ impl App {
 
     fn ask_delete_slot_type(&mut self, id: i64) {
         let Some(slot_type) = self.slot_type(id) else {
-            self.set_banner("Тип слота больше не существует");
+            self.set_banner("Тип занятия больше не существует");
             return;
         };
         if self.slot_type_usage(id) > 0 {
@@ -806,7 +809,7 @@ impl App {
         if let Some(Modal::Group(editor)) = &mut self.modal {
             editor.confirm_delete = true;
             editor.error = Some(format!(
-                "Удалить группу «{}»? Она будет снята с {usage} слот(ов).",
+                "Удалить группу «{}»? Она будет снята с занятий (всего {usage}).",
                 group_name
             ));
         }
@@ -930,6 +933,149 @@ impl App {
         }
     }
 
+    fn update_export_form(&mut self, message: ExportFormMessage) {
+        let Some(Modal::Export(editor)) = &mut self.modal else {
+            return;
+        };
+        match message {
+            ExportFormMessage::Path(value) => {
+                editor.path = value;
+                editor.error = None;
+            }
+            ExportFormMessage::Save => self.save_export(),
+            ExportFormMessage::Cancel => self.modal = None,
+        }
+    }
+
+    fn save_export(&mut self) {
+        let Some(Modal::Export(mut editor)) = self.modal.take() else {
+            return;
+        };
+        let entered = editor.path.trim();
+        if entered.is_empty() {
+            editor.error = Some("Укажите путь для сохранения файла".to_string());
+            self.modal = Some(Modal::Export(editor));
+            return;
+        }
+        let mut path = std::path::PathBuf::from(entered);
+        if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_none_or(|extension| !extension.eq_ignore_ascii_case("xlsx"))
+        {
+            path.set_extension("xlsx");
+        }
+        let table = crate::export::build_table(self);
+        match crate::export::write_schedule_xlsx(&path, &table) {
+            Ok(()) => {
+                self.modal = None;
+                self.set_banner(format!("Расписание выгружено: {}", path.display()));
+            }
+            Err(error) => {
+                editor.error = Some(format!("Не удалось сохранить файл: {error}"));
+                self.modal = Some(Modal::Export(editor));
+            }
+        }
+    }
+
+    fn update_location_form(&mut self, message: LocationFormMessage) {
+        let Some(Modal::Location(editor)) = &mut self.modal else {
+            return;
+        };
+        match message {
+            LocationFormMessage::Name(value) => {
+                editor.name = value;
+                editor.error = None;
+            }
+            LocationFormMessage::Save => self.save_location(),
+            LocationFormMessage::Cancel => self.modal = None,
+            LocationFormMessage::RequestDelete => editor.confirm_delete = true,
+            LocationFormMessage::ConfirmDelete => self.delete_current_location(),
+            LocationFormMessage::CancelDelete => editor.confirm_delete = false,
+        }
+    }
+
+    fn save_location(&mut self) {
+        let Some(Modal::Location(mut editor)) = self.modal.take() else {
+            return;
+        };
+        let validated = match validate_location_draft(&App::location_draft(&editor)) {
+            Ok(value) => value,
+            Err(errors) => {
+                editor.error = Some(validation_message(&errors));
+                self.modal = Some(Modal::Location(editor));
+                return;
+            }
+        };
+        if self.location_name_exists(&validated.name, validated.id) {
+            editor.error = Some("Место проведения с таким названием уже существует".to_string());
+            self.modal = Some(Modal::Location(editor));
+            return;
+        }
+        let Some(database) = self.db.as_mut() else {
+            editor.error = Some("База данных недоступна".to_string());
+            self.modal = Some(Modal::Location(editor));
+            return;
+        };
+        match database.save_location(&validated) {
+            Ok(_) => {
+                self.modal = None;
+                if let Err(error) = self.reload() {
+                    self.set_banner(error);
+                }
+            }
+            Err(error) => {
+                editor.error = Some(error.to_string());
+                self.modal = Some(Modal::Location(editor));
+            }
+        }
+    }
+
+    fn delete_current_location(&mut self) {
+        let Some(Modal::Location(editor)) = &self.modal else {
+            return;
+        };
+        if let Some(id) = editor.id {
+            self.delete_location(id);
+        } else {
+            self.modal = None;
+        }
+    }
+
+    fn ask_delete_location(&mut self, id: i64) {
+        let Some(name) = self.location(id).map(|location| location.name.clone()) else {
+            self.set_banner("Место проведения больше не существует");
+            return;
+        };
+        let usage = self.location_usage(id);
+        self.open_location(id);
+        if let Some(Modal::Location(editor)) = &mut self.modal {
+            editor.confirm_delete = true;
+            editor.error = Some(format!(
+                "Удалить место «{name}»? Оно будет снято с занятий (всего {usage})."
+            ));
+        }
+    }
+
+    fn delete_location(&mut self, id: i64) {
+        let Some(database) = self.db.as_mut() else {
+            self.set_banner("База данных недоступна");
+            return;
+        };
+        match database.delete_location(id) {
+            Ok(()) => {
+                self.modal = None;
+                if let Err(error) = self.reload() {
+                    self.set_banner(error);
+                }
+            }
+            Err(error) => {
+                self.modal = None;
+                self.set_banner(error.to_string());
+            }
+        }
+    }
+
     fn delete_teacher(&mut self, id: i64) {
         let Some(database) = self.db.as_mut() else {
             self.set_banner("База данных недоступна");
@@ -948,12 +1094,6 @@ impl App {
             }
         }
     }
-}
-
-fn next_date_for_weekday(today: NaiveDate, weekday: crate::domain::model::Weekday) -> NaiveDate {
-    let today_weekday = crate::domain::model::Weekday::from_date(today);
-    let offset = (weekday.index() as i64 - today_weekday.index() as i64).rem_euclid(7);
-    today + chrono::Duration::days(offset)
 }
 
 fn is_command(modifiers: &Modifiers) -> bool {
@@ -999,26 +1139,26 @@ mod tests {
                 subject_ids: Vec::new(),
                 position_id: None,
                 rate_bp: 10_000,
-                planning_end_date: None,
                 note: String::new(),
                 color: "#2563EB".to_string(),
             })
             .unwrap()
     }
 
-    fn add_slot(app: &mut App, weekday: Weekday, order: u8, teacher_id: TeacherId) -> SlotId {
+    fn add_slot(app: &mut App, date: NaiveDate, order: u8, teacher_id: TeacherId) -> SlotId {
         app.db
             .as_mut()
             .unwrap()
             .save_slot(&SlotCandidate {
                 id: None,
-                weekday,
-                once_date: None,
+                weekday: Weekday::from_date(date),
+                once_date: Some(date),
                 order_index: order,
                 type_id: 1,
                 duration_minutes: 90,
                 rating: Some(4),
-                title: "Математика".to_string(),
+                location_id: None,
+                topic_number: String::new(),
                 description: String::new(),
                 teacher_ids: vec![teacher_id],
                 group_ids: Vec::new(),
@@ -1047,11 +1187,13 @@ mod tests {
         app.reload().unwrap();
 
         app.update(Message::OpenNewSlot);
-        app.update(Message::SlotForm(SlotFormMessage::Weekday(
-            Weekday::Tuesday,
+        app.update(Message::SlotForm(SlotFormMessage::OnceDate(
+            "15.12.2026".into(),
         )));
         app.update(Message::SlotForm(SlotFormMessage::Order("2".into())));
-        app.update(Message::SlotForm(SlotFormMessage::Title("Алгебра".into())));
+        app.update(Message::SlotForm(SlotFormMessage::TopicNumber(
+            "3.2".into(),
+        )));
         app.update(Message::SlotForm(SlotFormMessage::Rating("5".into())));
         app.update(Message::SlotForm(SlotFormMessage::ToggleTeacher(
             teacher_id,
@@ -1062,24 +1204,17 @@ mod tests {
         assert_eq!(app.slots.len(), 1);
         assert_eq!(app.slots[0].weekday, Weekday::Tuesday);
         assert_eq!(app.slots[0].order_index, 2);
+        assert_eq!(app.slots[0].topic_number, "3.2");
         assert_eq!(app.slots[0].rating, Some(5));
     }
 
     #[test]
-    fn non_repeating_checkbox_saves_slot_with_concrete_date() {
+    fn slot_form_saves_concrete_date_only() {
         let mut app = app();
         let teacher_id = add_teacher(&mut app, "Иванов");
         app.reload().unwrap();
 
         app.update(Message::OpenNewSlot);
-        app.update(Message::SlotForm(SlotFormMessage::Weekday(
-            Weekday::Saturday,
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::NotRepeating(true)));
-        let Some(Modal::Slot(editor)) = &app.modal else {
-            panic!("slot modal expected");
-        };
-        assert!(!editor.once_date.is_empty());
         app.update(Message::SlotForm(SlotFormMessage::OnceDate(
             "19.12.2026".into(),
         )));
@@ -1113,7 +1248,6 @@ mod tests {
 
         app.update(Message::OpenSlot(id));
         app.update(Message::SlotForm(SlotFormMessage::Order("1".into())));
-        app.update(Message::SlotForm(SlotFormMessage::Title("Другое".into())));
         app.update(Message::SlotForm(SlotFormMessage::Save));
         assert!(app.slots.len() == 1);
     }
@@ -1123,10 +1257,9 @@ mod tests {
         let mut app = app();
         let teacher_id = add_teacher(&mut app, "Иванов");
         app.reload().unwrap();
-        let slot_id = add_slot(&mut app, Weekday::Monday, 1, teacher_id);
-        app.reload().unwrap();
-
         let date = NaiveDate::from_ymd_opt(2020, 1, 6).unwrap();
+        let slot_id = add_slot(&mut app, date, 1, teacher_id);
+        app.reload().unwrap();
         app.update(Message::ToggleControl { slot_id, date });
         assert!(app.slot_control_completed(slot_id, date));
         assert_eq!(
@@ -1147,9 +1280,10 @@ mod tests {
         let mut app = app();
         let teacher_id = add_teacher(&mut app, "Иванов");
         app.reload().unwrap();
-        let slot_id = add_slot(&mut app, Weekday::Monday, 1, teacher_id);
+        let today = app.today();
+        let slot_id = add_slot(&mut app, today, 1, teacher_id);
         app.reload().unwrap();
-        let future = app.today() + chrono::Duration::days(14);
+        let future = today + chrono::Duration::days(14);
 
         app.update(Message::ToggleControl {
             slot_id,
@@ -1164,10 +1298,10 @@ mod tests {
         let mut app = app();
         let teacher_id = add_teacher(&mut app, "Иванов");
         app.reload().unwrap();
-        add_slot(&mut app, Weekday::Monday, 2, teacher_id);
-        add_slot(&mut app, Weekday::Monday, 1, teacher_id);
-        app.reload().unwrap();
         let date = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+        add_slot(&mut app, date, 2, teacher_id);
+        add_slot(&mut app, date, 1, teacher_id);
+        app.reload().unwrap();
 
         let slots = app.day_slots(teacher_id, date);
         assert_eq!(
@@ -1180,6 +1314,28 @@ mod tests {
         assert!(
             app.day_slots(teacher_id, date + chrono::Duration::days(1))
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn exports_schedule_to_xlsx_through_modal() {
+        let mut app = app();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("schedule-export");
+        app.update(Message::OpenExport);
+        app.update(Message::ExportForm(crate::app::ExportFormMessage::Path(
+            path.display().to_string(),
+        )));
+        app.update(Message::ExportForm(crate::app::ExportFormMessage::Save));
+
+        assert!(app.modal.is_none());
+        let file = path.with_extension("xlsx");
+        let bytes = std::fs::read(&file).unwrap();
+        assert_eq!(&bytes[..4], b"PK\x03\x04");
+        assert!(
+            app.banner
+                .as_ref()
+                .is_some_and(|banner| banner.text.contains("выгружено"))
         );
     }
 
@@ -1200,7 +1356,8 @@ mod tests {
                 type_id: 1,
                 duration_minutes: 90,
                 rating: None,
-                title: "Разовое занятие".into(),
+                location_id: None,
+                topic_number: String::new(),
                 description: String::new(),
                 teacher_ids: vec![teacher_id],
                 group_ids: Vec::new(),
@@ -1247,6 +1404,19 @@ mod tests {
         app.update(Message::GroupForm(GroupFormMessage::Save));
         assert_eq!(app.groups.len(), 1);
         assert_eq!(app.groups[0].stream_id, Some(stream_id));
+
+        app.update(Message::OpenNewLocation);
+        app.update(Message::LocationForm(LocationFormMessage::Name(
+            "Аудитория 101".into(),
+        )));
+        app.update(Message::LocationForm(LocationFormMessage::Save));
+        assert_eq!(app.locations.len(), 1);
+        let location_id = app.locations[0].id;
+
+        app.update(Message::AskDeleteLocation(location_id));
+        assert!(matches!(app.modal, Some(Modal::Location(_))));
+        app.update(Message::LocationForm(LocationFormMessage::ConfirmDelete));
+        assert!(app.locations.is_empty());
 
         app.update(Message::AskDeleteGroup(app.groups[0].id));
         assert!(matches!(app.modal, Some(Modal::Group(_))));

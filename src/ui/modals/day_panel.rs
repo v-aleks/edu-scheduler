@@ -32,16 +32,16 @@ pub fn view<'a>(app: &'a App, panel: &'a DayPanel) -> Element<'a, Message> {
             .rating
             .map(|rating| format!(" · рейтинг {rating}"))
             .unwrap_or_default();
-        let group_names: Vec<&str> = slot
-            .group_ids
-            .iter()
-            .filter_map(|id| app.group(*id).map(|group| group.name.as_str()))
-            .collect();
-        let groups = if group_names.is_empty() {
-            "Без групп".to_string()
+        let topic = if slot.topic_number.trim().is_empty() {
+            String::new()
         } else {
-            group_names.join(", ")
+            format!(" · тема {}", slot.topic_number.trim())
         };
+        let location = slot
+            .location_id
+            .and_then(|id| app.location(id))
+            .map(|location| location.name.as_str())
+            .unwrap_or("Без места");
 
         let control: Element<'_, Message> = if panel.date <= app.today() {
             checkbox(completed)
@@ -76,13 +76,13 @@ pub fn view<'a>(app: &'a App, panel: &'a DayPanel) -> Element<'a, Message> {
                         .padding([3, 8])
                         .style(theme::muted_box),
                         iced::widget::column![
-                            text(slot.display_title().to_string())
+                            text(app.slot_group_label(slot))
                                 .size(14)
                                 .font(theme::semibold())
                                 .color(theme::TEXT),
                             text(format!(
-                                "{slot_type} · {} мин{rating} · {groups}",
-                                slot.duration_minutes
+                                "{slot_type} · {} акад. ч{rating} · {location}{topic}",
+                                ((slot.duration_minutes + 22) / 45).max(1)
                             ))
                             .size(11)
                             .color(theme::MUTED),
@@ -119,7 +119,7 @@ pub fn view<'a>(app: &'a App, panel: &'a DayPanel) -> Element<'a, Message> {
 
     let can_add = slots.len() < 5;
     let add: Element<'_, Message> = if can_add {
-        button(text("+ Слот в этот день").size(12))
+        button(text("+ Занятие в этот день").size(12))
             .padding([8, 12])
             .style(theme::primary_button)
             .on_press(Message::OpenNewSlotFor {
@@ -143,7 +143,7 @@ pub fn view<'a>(app: &'a App, panel: &'a DayPanel) -> Element<'a, Message> {
                         .size(17)
                         .font(theme::bold())
                         .color(theme::TEXT),
-                    text(format!("Занято слотов: {}", slots.len()))
+                    text(format!("Занятий: {}", slots.len()))
                         .size(11)
                         .color(theme::MUTED),
                 ]

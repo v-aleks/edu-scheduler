@@ -22,11 +22,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .collect();
 
     let body: Element<'_, Message> = if app.teachers.is_empty() {
-        empty_state(
-            strings::NO_TEACHERS,
-            strings::NO_TEACHERS_HINT,
-            Some((strings::ADD_TEACHER, Message::OpenNewTeacher)),
-        )
+        empty_state(strings::NO_TEACHERS, strings::NO_TEACHERS_HINT, None)
     } else if teachers.is_empty() {
         empty_state(
             strings::NO_SEARCH_RESULTS,
@@ -104,15 +100,8 @@ fn teacher_row<'a>(app: &'a App, teacher: &'a Teacher) -> Element<'a, Message> {
         .and_then(|id| app.position(id))
         .map(|position| position.name.clone())
         .unwrap_or_else(|| "Должность не указана".to_string());
-    let planning = match teacher.planning_end_date {
-        Some(date) => format!(
-            " · планирование до {}",
-            crate::domain::date::format_date_input(date)
-        ),
-        None => " · бессрочно".to_string(),
-    };
     let meta = format!(
-        "{position} · {}{planning}",
+        "{position} · {}",
         crate::domain::validation::rate_label(teacher.rate_bp)
     );
 
@@ -195,12 +184,12 @@ fn word_slots(count: usize) -> &'static str {
     let remainder_10 = count % 10;
 
     if (11..=14).contains(&remainder_100) {
-        "слотов"
+        "занятий"
     } else {
         match remainder_10 {
-            1 => "слот",
-            2..=4 => "слота",
-            _ => "слотов",
+            1 => "занятие",
+            2..=4 => "занятия",
+            _ => "занятий",
         }
     }
 }

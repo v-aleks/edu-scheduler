@@ -7,6 +7,7 @@ pub type PositionId = i64;
 pub type SlotTypeId = i64;
 pub type GroupId = i64;
 pub type StreamId = i64;
+pub type LocationId = i64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
@@ -43,6 +44,14 @@ pub struct Stream {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    pub id: LocationId,
+    pub name: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub id: GroupId,
     pub name: String,
@@ -58,7 +67,6 @@ pub struct Teacher {
     pub subject_ids: Vec<SubjectId>,
     pub position_id: Option<PositionId>,
     pub rate_bp: u32,
-    pub planning_end_date: Option<NaiveDate>,
     pub note: String,
     pub color: String,
     pub created_at: String,
@@ -73,10 +81,6 @@ impl Teacher {
         } else {
             trimmed
         }
-    }
-
-    pub fn is_active_on(&self, date: NaiveDate) -> bool {
-        self.planning_end_date.is_none_or(|end| date <= end)
     }
 }
 
@@ -189,7 +193,8 @@ pub struct Slot {
     pub type_id: SlotTypeId,
     pub duration_minutes: u16,
     pub rating: Option<u8>,
-    pub title: String,
+    pub location_id: Option<LocationId>,
+    pub topic_number: String,
     pub description: String,
     pub teacher_ids: Vec<TeacherId>,
     pub group_ids: Vec<GroupId>,
@@ -198,15 +203,6 @@ pub struct Slot {
 }
 
 impl Slot {
-    pub fn display_title(&self) -> &str {
-        let title = self.title.trim();
-        if title.is_empty() {
-            "Занятие"
-        } else {
-            title
-        }
-    }
-
     pub fn has_teacher(&self, teacher_id: TeacherId) -> bool {
         self.teacher_ids.contains(&teacher_id)
     }
@@ -215,17 +211,9 @@ impl Slot {
         self.group_ids.contains(&group_id)
     }
 
-    pub fn is_recurring(&self) -> bool {
-        self.once_date.is_none()
-    }
-
-    /// A regular slot occurs every week on its weekday. A one-off slot occurs
-    /// only on its concrete date and is therefore outside the weekly schedule.
+    /// Slots never repeat: they occur only on their concrete date.
     pub fn occurs_on(&self, date: NaiveDate) -> bool {
-        match self.once_date {
-            Some(once) => once == date,
-            None => self.weekday == Weekday::from_date(date),
-        }
+        self.once_date == Some(date)
     }
 }
 
@@ -256,22 +244,28 @@ mod tests {
     }
 
     #[test]
-    fn display_title_falls_back_to_default() {
-        let slot = Slot {
+    fn recurring_and_one_off_occurrences() {
+        let mut slot = Slot {
             id: 1,
-            weekday: Weekday::Monday,
+            weekday: Weekday::Saturday,
             once_date: None,
             order_index: 1,
             type_id: 1,
             duration_minutes: 90,
             rating: None,
-            title: "  ".to_string(),
+            location_id: None,
+            topic_number: String::new(),
             description: String::new(),
             teacher_ids: Vec::new(),
             group_ids: Vec::new(),
             created_at: String::new(),
             updated_at: String::new(),
         };
-        assert_eq!(slot.display_title(), "Занятие");
+        let saturday = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+        assert!(!slot.occurs_on(saturday));
+
+        slot.once_date = Some(saturday);
+        assert!(slot.occurs_on(saturday));
+        assert!(!slot.occurs_on(saturday + chrono::Duration::days(7)));
     }
 }
