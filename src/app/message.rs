@@ -1,9 +1,9 @@
 use chrono::NaiveDate;
 
-use crate::app::state::{CalendarView, PositionChoice, TimeField};
-use crate::domain::model::{PositionId, SlotId, SlotKind, SubjectId, TeacherId, Weekday};
-
-use super::state::TeacherFilter;
+use crate::app::state::{CalendarView, DictionaryTab, PositionChoice, StreamChoice};
+use crate::domain::model::{
+    GroupId, PositionId, SlotId, SlotTypeId, StreamId, SubjectId, TeacherId, Weekday,
+};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -12,18 +12,23 @@ pub enum Message {
     Today,
     SetView(CalendarView),
     ShowCalendar,
-    ShowTeachers,
-    ShowSubjects,
-    ShowPositions,
     ShowWorkload,
+    ShowDictionaries(DictionaryTab),
     SetWorkloadYear(i32),
-    FilterSelected(TeacherFilter),
     OpenNewSlot,
-    OpenSlot(SlotId),
-    SlotMoved {
-        id: SlotId,
+    OpenNewSlotFor {
         weekday: Weekday,
-        start_minute: u16,
+        teacher_id: TeacherId,
+        date: NaiveDate,
+    },
+    OpenSlot(SlotId),
+    OpenDayCell {
+        teacher_id: TeacherId,
+        date: NaiveDate,
+    },
+    ToggleControl {
+        slot_id: SlotId,
+        date: NaiveDate,
     },
     OpenNewTeacher,
     EditTeacher(TeacherId),
@@ -37,6 +42,18 @@ pub enum Message {
     EditPosition(PositionId),
     AskDeletePosition(PositionId),
     DeletePosition(PositionId),
+    OpenNewSlotType,
+    EditSlotType(SlotTypeId),
+    AskDeleteSlotType(SlotTypeId),
+    DeleteSlotType(SlotTypeId),
+    OpenNewGroup,
+    EditGroup(GroupId),
+    AskDeleteGroup(GroupId),
+    DeleteGroup(GroupId),
+    OpenNewStream,
+    EditStream(StreamId),
+    AskDeleteStream(StreamId),
+    DeleteStream(StreamId),
     CloseModal,
     DismissBanner,
     TeacherSearch(String),
@@ -45,12 +62,9 @@ pub enum Message {
     TeacherForm(TeacherFormMessage),
     SubjectForm(SubjectFormMessage),
     PositionForm(PositionFormMessage),
-    WeekSlotClicked(SlotId),
-    WeekEmptyClicked {
-        weekday: Weekday,
-        minute: u16,
-    },
-    MonthDaySelected(NaiveDate),
+    SlotTypeForm(SlotTypeFormMessage),
+    GroupForm(GroupFormMessage),
+    StreamForm(StreamFormMessage),
     RetryStartup,
     Quit,
     ScreenshotTick,
@@ -60,17 +74,17 @@ pub enum Message {
 
 #[derive(Debug, Clone)]
 pub enum SlotFormMessage {
-    Kind(SlotKind),
     Weekday(Weekday),
-    Start(String),
-    End(String),
-    ToggleTimePicker(TimeField),
-    SetHour(TimeField, u8),
-    SetMinute(TimeField, u8),
-    TimePickerDone,
+    NotRepeating(bool),
+    OnceDate(String),
+    Order(String),
+    Type(SlotTypeId),
+    Duration(String),
+    Rating(String),
     Title(String),
     Description(String),
     ToggleTeacher(TeacherId),
+    ToggleGroup(GroupId),
     Save,
     Cancel,
     RequestDelete,
@@ -108,6 +122,38 @@ pub enum SubjectFormMessage {
 pub enum PositionFormMessage {
     Name(String),
     AnnualHours(String),
+    Save,
+    Cancel,
+    RequestDelete,
+    ConfirmDelete,
+    CancelDelete,
+}
+
+#[derive(Debug, Clone)]
+pub enum SlotTypeFormMessage {
+    Name(String),
+    CountsAsLesson(bool),
+    Save,
+    Cancel,
+    RequestDelete,
+    ConfirmDelete,
+    CancelDelete,
+}
+
+#[derive(Debug, Clone)]
+pub enum GroupFormMessage {
+    Name(String),
+    Stream(StreamChoice),
+    Save,
+    Cancel,
+    RequestDelete,
+    ConfirmDelete,
+    CancelDelete,
+}
+
+#[derive(Debug, Clone)]
+pub enum StreamFormMessage {
+    Name(String),
     Save,
     Cancel,
     RequestDelete,

@@ -1,8 +1,12 @@
 //! Модальные окна.
 
 mod confirm;
+mod day_panel;
+mod group_editor;
 mod position_editor;
 mod slot_editor;
+mod slot_type_editor;
+mod stream_editor;
 mod subject_editor;
 mod teacher_editor;
 
@@ -14,9 +18,13 @@ use crate::app::{App, Message, Modal};
 pub fn view<'a>(app: &'a App, modal: &'a Modal) -> Element<'a, Message> {
     match modal {
         Modal::Slot(editor) => slot_editor::view(app, editor),
+        Modal::Day(panel) => day_panel::view(app, panel),
         Modal::Teacher(editor) => teacher_editor::view(app, editor),
         Modal::Subject(editor) => subject_editor::view(editor),
         Modal::Position(editor) => position_editor::view(editor),
+        Modal::SlotType(editor) => slot_type_editor::view(editor),
+        Modal::Group(editor) => group_editor::view(app, editor),
+        Modal::Stream(editor) => stream_editor::view(editor),
         Modal::ConfirmDeleteTeacher(confirm) => confirm::view(confirm),
         Modal::ConfirmDeleteSubject(confirm) => confirm::subject_view(confirm),
         Modal::ConfirmDeletePosition(confirm) => confirm::position_view(confirm),

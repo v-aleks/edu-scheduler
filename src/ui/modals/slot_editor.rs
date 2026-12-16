@@ -1,13 +1,14 @@
-use iced::widget::{
-    button, checkbox, container, pick_list, row, scrollable, space, text, text_input,
-};
+use iced::widget::{checkbox, container, pick_list, row, scrollable, text, text_input};
 use iced::{Alignment, Border, Element, Fill, Length};
 
-use crate::app::{App, Message, SlotEditor, SlotFormMessage as FormMessage, TimeField};
-use crate::domain::date::format_duration;
-use crate::domain::model::{SlotKind, Weekday};
-use crate::domain::validation::{format_time, parse_time};
-use crate::ui::{strings, theme};
+use crate::app::SlotFormMessage as FormMessage;
+use crate::app::{App, Message, SlotEditor};
+use crate::domain::model::Weekday;
+use crate::ui::modal_helpers::{actions, error_box, header, section};
+use crate::ui::theme;
+
+const ORDERS: &[&str] = &["1", "2", "3", "4", "5"];
+const RATINGS: &[&str] = &["Без рейтинга", "1", "2", "3", "4", "5"];
 
 pub fn view<'a>(app: &'a App, editor: &'a SlotEditor) -> Element<'a, Message> {
     let title = if editor.id.is_some() {
@@ -16,382 +17,200 @@ pub fn view<'a>(app: &'a App, editor: &'a SlotEditor) -> Element<'a, Message> {
         "Новый слот"
     };
 
-    let header = row![
-        text(title).size(20).font(theme::bold()).color(theme::TEXT),
-        space::horizontal(),
-        button(text("×").size(20))
-            .padding([0, 8])
-            .style(theme::ghost_button)
-            .on_press(Message::CloseModal),
-    ]
-    .align_y(Alignment::Center);
-
-    let kind = row![
-        toggle(
-            "Занятие",
-            editor.kind == SlotKind::Lesson,
-            FormMessage::Kind(SlotKind::Lesson)
-        ),
-        toggle(
-            "Перемена",
-            editor.kind == SlotKind::Break,
-            FormMessage::Kind(SlotKind::Break)
-        ),
-    ]
-    .spacing(4);
-
-    let weekday = pick_list(&Weekday::ALL[..], Some(editor.weekday), move |weekday| {
+    let weekday = pick_list(&Weekday::ALL[..], Some(editor.weekday), |weekday| {
         Message::SlotForm(FormMessage::Weekday(weekday))
     })
-    .width(Fill)
-    .padding([8, 10])
-    .text_size(13);
+    .padding([7, 10])
+    .text_size(13)
+    .width(Fill);
 
-    let start_button = time_button(
-        &editor.start,
-        editor.active_time_picker == Some(TimeField::Start),
-        TimeField::Start,
-    );
-    let end_button = time_button(
-        &editor.end,
-        editor.active_time_picker == Some(TimeField::End),
-        TimeField::End,
-    );
+    let order = pick_list(
+        ORDERS,
+        ORDERS.iter().find(|order| **order == editor.order).copied(),
+        |value| Message::SlotForm(FormMessage::Order(value.to_string())),
+    )
+    .padding([7, 10])
+    .text_size(13)
+    .width(Fill);
 
-    let duration = match (parse_time(&editor.start), parse_time(&editor.end)) {
-        (Ok(start), Ok(end)) if end > start => {
-            text(format!("Длительность: {}", format_duration(end - start)))
-                .size(11)
-                .color(theme::MUTED)
-        }
-        (Ok(_), Ok(_)) => text("Конец должен быть позже начала")
-            .size(11)
-            .color(theme::DANGER),
-        _ => text("Выберите время начала и окончания")
-            .size(11)
-            .color(theme::MUTED),
-    };
+    let current_type = editor
+        .type_id
+        .and_then(|id| app.slot_types.iter().find(|slot_type| slot_type.id == id))
+        .cloned();
+    let slot_type = pick_list(app.slot_types.clone(), current_type, |slot_type| {
+        Message::SlotForm(FormMessage::Type(slot_type.id))
+    })
+    .placeholder("Выберите тип")
+    .padding([7, 10])
+    .text_size(13)
+    .width(Fill);
 
-    let time_row = row![
-        field("Начало", start_button),
-        field("Конец", end_button),
-        container(duration)
-            .padding([22, 0])
-            .width(Fill)
-            .align_x(Alignment::Start),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Start);
-
-    let time_section: Element<'_, Message> = if let Some(time_field) = editor.active_time_picker {
-        iced::widget::column![time_row, time_picker(editor, time_field)]
-            .spacing(8)
-            .into()
-    } else {
-        time_row.into()
-    };
-
-    let title_input = text_input("Например, математика", &editor.title)
-        .on_input(|value| Message::SlotForm(FormMessage::Title(value)))
+    let duration = text_input("Минут", &editor.duration)
+        .on_input(|value| Message::SlotForm(FormMessage::Duration(value)))
         .padding([8, 10])
         .size(13);
 
-    let description = text_input(
-        "Дополнительные детали, аудитория, тема занятия…",
-        &editor.description,
-    )
-    .on_input(|value| Message::SlotForm(FormMessage::Description(value)))
-    .padding([8, 10])
-    .size(13);
+    let current_rating = if editor.rating.trim().is_empty() {
+        "Без рейтинга"
+    } else {
+        editor.rating.as_str()
+    };
+    let rating = pick_list(RATINGS, Some(current_rating), |value| {
+        Message::SlotForm(FormMessage::Rating(if value == "Без рейтинга" {
+            String::new()
+        } else {
+            value.to_string()
+        }))
+    })
+    .padding([7, 10])
+    .text_size(13)
+    .width(Fill);
+
+    let title_input = text_input("Например, лекция по алгебре", &editor.title)
+        .on_input(|value| Message::SlotForm(FormMessage::Title(value)))
+        .padding([8, 10])
+        .size(13);
+    let description = text_input("Комментарий", &editor.description)
+        .on_input(|value| Message::SlotForm(FormMessage::Description(value)))
+        .padding([8, 10])
+        .size(13);
 
     let mut teacher_rows = iced::widget::column![].spacing(4).width(Fill);
-
-    if app.teachers.is_empty() {
+    for teacher in &app.teachers {
+        let teacher_id = teacher.id;
+        let selected = editor.selected_teachers.contains(&teacher_id);
+        let color = theme::teacher_color(&teacher.color);
+        let swatch = container(text(""))
+            .width(10)
+            .height(10)
+            .style(move |_theme| container::Style {
+                background: Some(color.into()),
+                border: Border {
+                    color: theme::BORDER,
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                ..container::Style::default()
+            });
         teacher_rows = teacher_rows.push(
-            text("Преподавателей пока нет. Добавьте их на экране «Преподаватели».")
-                .size(12)
-                .color(theme::MUTED),
+            row![
+                swatch,
+                checkbox(selected)
+                    .label(app.teacher_label(teacher))
+                    .size(13)
+                    .on_toggle(move |_| Message::SlotForm(FormMessage::ToggleTeacher(teacher_id))),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
         );
-    } else {
-        for teacher in &app.teachers {
-            let selected = editor.selected_teachers.contains(&teacher.id);
-            let teacher_id = teacher.id;
-            let color = theme::teacher_color(&teacher.color);
-            let swatch = container(text(""))
-                .width(10)
-                .height(10)
-                .style(move |_theme| container::Style {
-                    background: Some(color.into()),
-                    border: Border {
-                        color: theme::BORDER,
-                        width: 1.0,
-                        radius: 999.0.into(),
-                    },
-                    ..container::Style::default()
-                });
-
-            let label = app.teacher_label(teacher);
-
-            teacher_rows = teacher_rows.push(
-                row![
-                    swatch,
-                    checkbox(selected)
-                        .label(label)
-                        .size(15)
-                        .size(13)
-                        .on_toggle(move |_| Message::SlotForm(FormMessage::ToggleTeacher(
-                            teacher_id
-                        ))),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .width(Fill),
-            );
-        }
     }
-
-    let teachers = container(scrollable(teacher_rows).height(138))
+    if app.teachers.is_empty() {
+        teacher_rows =
+            teacher_rows.push(text("Преподаватели не заданы").size(12).color(theme::MUTED));
+    }
+    let teachers = container(scrollable(teacher_rows).height(120))
         .padding(10)
         .width(Fill)
         .style(theme::muted_box);
 
+    let mut group_rows = iced::widget::column![].spacing(4).width(Fill);
+    for group in &app.groups {
+        let group_id = group.id;
+        let selected = editor.selected_groups.contains(&group_id);
+        let label = group
+            .stream_id
+            .and_then(|id| app.stream(id))
+            .map(|stream| format!("{} · {}", group.name, stream.name))
+            .unwrap_or_else(|| group.name.clone());
+        group_rows = group_rows.push(
+            checkbox(selected)
+                .label(label)
+                .size(13)
+                .on_toggle(move |_| Message::SlotForm(FormMessage::ToggleGroup(group_id))),
+        );
+    }
+    if app.groups.is_empty() {
+        group_rows = group_rows.push(text("Группы не заданы").size(12).color(theme::MUTED));
+    }
+    let groups = container(scrollable(group_rows).height(110))
+        .padding(10)
+        .width(Fill)
+        .style(theme::muted_box);
+
+    let not_repeating: Element<'_, Message> = checkbox(editor.not_repeating)
+        .label("Не повторяется")
+        .size(15)
+        .on_toggle(|value| Message::SlotForm(FormMessage::NotRepeating(value)))
+        .into();
+
+    let schedule_field: Element<'_, Message> = if editor.not_repeating {
+        let date = text_input("ДД.ММ.ГГГГ", &editor.once_date)
+            .on_input(|value| Message::SlotForm(FormMessage::OnceDate(value)))
+            .padding([8, 10])
+            .size(13);
+        section("Дата занятия", date.into())
+    } else {
+        section("День недели", weekday.into())
+    };
+
+    let controls = row![
+        section("Порядок (1–5)", order.into()),
+        section("Тип слота", slot_type.into()),
+        schedule_field,
+    ]
+    .spacing(10)
+    .width(Fill);
+
     let mut content = iced::widget::column![
-        section("Тип", kind.into()),
-        section("День недели", weekday.into()),
-        section("Время", time_section),
+        controls,
+        not_repeating,
+        text(if editor.not_repeating {
+            "Слот появится только в указанную дату и не войдёт в недельное повторение."
+        } else {
+            "Слот повторяется каждую неделю в выбранный день."
+        })
+        .size(11)
+        .color(theme::MUTED),
+        row![
+            section("Длительность, минут", duration.into()),
+            section("Рейтинг", rating.into()),
+        ]
+        .spacing(10)
+        .width(Fill),
         section("Название", title_input.into()),
         section("Описание", description.into()),
         section("Преподаватели", teachers.into()),
+        section("Группы", groups.into()),
+        text("Слот повторяется каждую неделю. Время начала и конца не задаётся.")
+            .size(11)
+            .color(theme::MUTED),
     ]
     .spacing(12)
     .width(Fill);
 
     if let Some(error) = &editor.error {
-        content = content.push(
-            container(text(error.as_str()).size(12).color(theme::DANGER))
-                .padding(10)
-                .width(Fill)
-                .style(|_theme| container::Style {
-                    background: Some(theme::DANGER_SOFT.into()),
-                    border: Border {
-                        color: theme::DANGER_SOFT,
-                        width: 1.0,
-                        radius: 8.0.into(),
-                    },
-                    ..container::Style::default()
-                }),
-        );
+        content = content.push(error_box(error));
     }
-
-    let footer = footer(editor);
 
     container(
         iced::widget::column![
-            header,
-            scrollable(content).height(Length::Fixed(550.0)),
-            footer,
+            header(title),
+            content,
+            actions(
+                editor.id.is_some(),
+                editor.confirm_delete,
+                Message::SlotForm(FormMessage::RequestDelete),
+                Message::SlotForm(FormMessage::ConfirmDelete),
+                Message::SlotForm(FormMessage::CancelDelete),
+                Message::SlotForm(FormMessage::Save),
+            ),
         ]
         .spacing(14)
         .width(Fill),
     )
-    .width(Length::Fixed(580.0))
+    .width(Length::Fixed(620.0))
     .padding(22)
     .style(theme::modal)
-    .into()
-}
-
-fn time_button<'a>(value: &'a str, active: bool, field: TimeField) -> Element<'a, Message> {
-    button(
-        row![
-            text(value)
-                .size(15)
-                .font(theme::semibold())
-                .color(if active { theme::ACCENT } else { theme::TEXT }),
-            space::horizontal(),
-            text("▾").size(11).color(theme::MUTED),
-        ]
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fixed(132.0))
-    .padding([8, 10])
-    .style(theme::secondary_button)
-    .on_press(Message::SlotForm(FormMessage::ToggleTimePicker(field)))
-    .into()
-}
-
-fn time_picker(editor: &SlotEditor, field: TimeField) -> Element<'_, Message> {
-    let (value, default, title) = match field {
-        TimeField::Start => (&editor.start, 9 * 60, "Время начала"),
-        TimeField::End => (&editor.end, 10 * 60 + 30, "Время окончания"),
-    };
-    let current = parse_time(value).unwrap_or(default);
-    let selected_hour = (current / 60) as u8;
-    let selected_minute = (current % 60) as u8;
-
-    let hours: Vec<u8> = (0..24).collect();
-    let mut minutes: Vec<u8> = (0..60).step_by(5).collect();
-
-    if !minutes.contains(&selected_minute) {
-        minutes.push(selected_minute);
-        minutes.sort_unstable();
-    }
-
-    let hour_message = move |hour: u8| Message::SlotForm(FormMessage::SetHour(field, hour));
-    let minute_message = move |minute: u8| Message::SlotForm(FormMessage::SetMinute(field, minute));
-
-    let content = iced::widget::column![
-        row![
-            text(title)
-                .size(11)
-                .font(theme::semibold())
-                .color(theme::MUTED),
-            space::horizontal(),
-            text(format_time(current))
-                .size(15)
-                .font(theme::bold())
-                .color(theme::ACCENT),
-            button(text("Готово").size(11))
-                .padding([4, 9])
-                .style(theme::ghost_button)
-                .on_press(Message::SlotForm(FormMessage::TimePickerDone)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        text("Часы").size(10).color(theme::MUTED),
-        number_grid(&hours, selected_hour, 12, hour_message),
-        text("Минуты").size(10).color(theme::MUTED),
-        number_grid(&minutes, selected_minute, 12, minute_message),
-    ]
-    .spacing(6)
-    .width(Fill);
-
-    container(content)
-        .padding(12)
-        .width(Fill)
-        .style(theme::muted_box)
-        .into()
-}
-
-fn number_grid(
-    values: &[u8],
-    selected: u8,
-    columns: usize,
-    message: impl Fn(u8) -> Message + Copy + 'static,
-) -> Element<'static, Message> {
-    let mut grid = iced::widget::column![].spacing(4).width(Fill);
-
-    for chunk in values.chunks(columns) {
-        let mut grid_row = row![].spacing(4).width(Fill);
-
-        for value in chunk {
-            grid_row = grid_row.push(
-                button(text(format!("{value:02}")).size(11))
-                    .width(Fill)
-                    .padding([5, 0])
-                    .style(if *value == selected {
-                        theme::active_toggle
-                    } else {
-                        theme::inactive_toggle
-                    })
-                    .on_press(message(*value)),
-            );
-        }
-
-        for _ in chunk.len()..columns {
-            grid_row = grid_row.push(space().width(Fill));
-        }
-
-        grid = grid.push(grid_row);
-    }
-
-    grid.into()
-}
-
-fn footer(editor: &SlotEditor) -> Element<'_, Message> {
-    if editor.confirm_delete {
-        return container(
-            row![
-                text("Удалить слот без возможности восстановления?")
-                    .size(12)
-                    .color(theme::DANGER),
-                space::horizontal(),
-                button(text(strings::CANCEL).size(12))
-                    .padding([7, 12])
-                    .style(theme::secondary_button)
-                    .on_press(Message::SlotForm(FormMessage::CancelDelete)),
-                button(text(strings::DELETE).size(12))
-                    .padding([7, 12])
-                    .style(theme::danger_button)
-                    .on_press(Message::SlotForm(FormMessage::ConfirmDelete)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .padding(10)
-        .width(Fill)
-        .style(|_theme| container::Style {
-            background: Some(theme::DANGER_SOFT.into()),
-            border: Border {
-                color: theme::DANGER_SOFT,
-                width: 1.0,
-                radius: 8.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into();
-    }
-
-    row![
-        if editor.id.is_some() {
-            Element::from(
-                button(text(strings::DELETE).size(12))
-                    .padding([9, 12])
-                    .style(theme::ghost_button)
-                    .on_press(Message::SlotForm(FormMessage::RequestDelete)),
-            )
-        } else {
-            Element::from(space().width(0))
-        },
-        space::horizontal(),
-        button(text(strings::CANCEL).size(12))
-            .padding([9, 14])
-            .style(theme::secondary_button)
-            .on_press(Message::CloseModal),
-        button(text(strings::SAVE).size(12))
-            .padding([9, 16])
-            .style(theme::primary_button)
-            .on_press(Message::SlotForm(FormMessage::Save)),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center)
-    .into()
-}
-
-fn toggle(label: &'static str, selected: bool, message: FormMessage) -> Element<'static, Message> {
-    button(text(label).size(12))
-        .padding([7, 14])
-        .style(if selected {
-            theme::active_toggle
-        } else {
-            theme::inactive_toggle
-        })
-        .on_press(Message::SlotForm(message))
-        .into()
-}
-
-fn field<'a>(label: &'static str, control: Element<'a, Message>) -> Element<'a, Message> {
-    section(label, control)
-}
-
-fn section<'a>(label: &'static str, control: Element<'a, Message>) -> Element<'a, Message> {
-    iced::widget::column![
-        text(label)
-            .size(11)
-            .font(theme::semibold())
-            .color(theme::MUTED),
-        control,
-    ]
-    .spacing(5)
-    .width(Fill)
     .into()
 }

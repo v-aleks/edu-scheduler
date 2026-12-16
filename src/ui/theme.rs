@@ -20,8 +20,6 @@ pub const SUCCESS: Color = Color::from_rgb8(0x05, 0x96, 0x69);
 pub const SUCCESS_SOFT: Color = Color::from_rgb8(0xD1, 0xFA, 0xE5);
 pub const WARNING: Color = Color::from_rgb8(0xD9, 0x77, 0x06);
 pub const WARNING_SOFT: Color = Color::from_rgb8(0xFE, 0xF3, 0xC7);
-pub const BREAK_BG: Color = Color::from_rgb8(0xF3, 0xF4, 0xF6);
-pub const BREAK_BORDER: Color = Color::from_rgb8(0xD1, 0xD5, 0xDB);
 pub const WEEKEND_BG: Color = Color::from_rgb8(0xFA, 0xFA, 0xFC);
 pub const TODAY_BG: Color = Color::from_rgb8(0xEF, 0xF6, 0xFF);
 pub const WHITE: Color = Color::from_rgb8(0xFF, 0xFF, 0xFF);
@@ -220,42 +218,6 @@ pub fn inactive_toggle(_theme: &Theme, status: button::Status) -> button::Style 
             color: Color::TRANSPARENT,
             width: 1.0,
             radius: 8.0.into(),
-        },
-        ..button::Style::default()
-    }
-}
-
-pub fn chip_lesson(_theme: &Theme, status: button::Status) -> button::Style {
-    let background = match status {
-        button::Status::Hovered | button::Status::Pressed => ACCENT_SOFT,
-        _ => Color::from_rgba8(0x25, 0x63, 0xEB, 0.10),
-    };
-
-    button::Style {
-        background: Some(background.into()),
-        text_color: TEXT,
-        border: Border {
-            color: Color::from_rgba8(0x25, 0x63, 0xEB, 0.18),
-            width: 1.0,
-            radius: 6.0.into(),
-        },
-        ..button::Style::default()
-    }
-}
-
-pub fn chip_break(_theme: &Theme, status: button::Status) -> button::Style {
-    let background = match status {
-        button::Status::Hovered | button::Status::Pressed => BORDER,
-        _ => BREAK_BG,
-    };
-
-    button::Style {
-        background: Some(background.into()),
-        text_color: MUTED,
-        border: Border {
-            color: BORDER,
-            width: 1.0,
-            radius: 6.0.into(),
         },
         ..button::Style::default()
     }

@@ -17,12 +17,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 
     let (plan, fact) = app.workload_totals();
+    let weekend_days: u32 = app
+        .teachers
+        .iter()
+        .map(|teacher| app.teacher_workload(teacher).weekend_lesson_days)
+        .sum();
     let summary = row![
         metric("Преподавателей", app.teachers.len().to_string()),
         metric("Год", app.workload_year.to_string()),
         metric("План за год", format_duration_u32(plan)),
         metric("Факт за год", format_duration_u32(fact)),
         metric("Отклонение", signed_duration(plan, fact)),
+        metric("Занятия в выходные, дней", weekend_days.to_string()),
     ]
     .spacing(10)
     .width(Fill);
@@ -69,7 +75,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     button(text(strings::POSITIONS).size(12))
                         .padding([7, 11])
                         .style(theme::secondary_button)
-                        .on_press(Message::ShowPositions),
+                        .on_press(Message::ShowDictionaries(
+                            crate::app::DictionaryTab::Positions
+                        )),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -244,6 +252,10 @@ fn teacher_card<'a>(app: &'a App, teacher: &'a Teacher) -> Element<'a, Message> 
             metric("Отклонение", delta),
             metric("Выполнение", percent),
             metric("Занятий", workload.annual_lessons.to_string()),
+            metric(
+                "Занятия в выходные, дней",
+                workload.weekend_lesson_days.to_string()
+            ),
         ]
         .spacing(10)
         .width(Fill),

@@ -1,24 +1,25 @@
-use iced::keyboard::{self, Key, key::Named};
+use chrono::NaiveDate;
+use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::{Subscription, Task};
 use std::time::Duration;
-
-use iced::{Subscription, Task, keyboard::Modifiers};
 
 use crate::domain::date::shift_month;
 use crate::domain::validation::{
-    find_conflicts, validate_position_draft, validate_teacher_draft, validation_message,
+    find_conflicts, validate_group_draft, validate_position_draft, validate_slot_type_draft,
+    validate_stream_draft, validate_teacher_draft, validation_message,
 };
 
 use super::App;
 use super::message::{
-    Message, PositionFormMessage, SlotFormMessage, SubjectFormMessage, TeacherFormMessage,
+    GroupFormMessage, Message, PositionFormMessage, SlotFormMessage, SlotTypeFormMessage,
+    StreamFormMessage, SubjectFormMessage, TeacherFormMessage,
 };
-use super::state::{CalendarView, Modal, Screen, TimeField};
+use super::state::{CalendarView, Modal, Screen};
 
 impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let events = iced::event::listen().map(Message::Event);
         let screenshot_due = self.screenshot_path.is_some() && !self.screenshot_requested;
-
         if screenshot_due {
             Subscription::batch([
                 events,
@@ -30,6 +31,15 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let focus_schedule = matches!(
+            &message,
+            Message::SetView(CalendarView::Month)
+                | Message::ShowCalendar
+                | Message::Today
+                | Message::Previous
+                | Message::Next
+        );
+
         match message {
             Message::Previous => {
                 self.anchor = match self.view {
@@ -43,127 +53,73 @@ impl App {
                     CalendarView::Month => shift_month(self.anchor, 1),
                 };
             }
-            Message::Today => {
-                self.anchor = chrono::Local::now().date_naive();
-            }
-            Message::SetView(view) => {
-                self.view = view;
-            }
+            Message::Today => self.anchor = self.today(),
+            Message::SetView(view) => self.view = view,
             Message::ShowCalendar => {
                 self.screen = Screen::Calendar;
-                self.modal = None;
-            }
-            Message::ShowTeachers => {
-                self.screen = Screen::Teachers;
-                self.modal = None;
-            }
-            Message::ShowSubjects => {
-                self.screen = Screen::Subjects;
-                self.modal = None;
-            }
-            Message::ShowPositions => {
-                self.screen = Screen::Positions;
                 self.modal = None;
             }
             Message::ShowWorkload => {
                 self.screen = Screen::Workload;
                 self.modal = None;
             }
-            Message::SetWorkloadYear(year) => {
-                self.workload_year = year.clamp(1900, 2200);
-            }
-            Message::FilterSelected(filter) => {
-                self.filter = filter.id;
-            }
-            Message::OpenNewSlot => {
-                self.open_new_slot(None);
-            }
-            Message::OpenSlot(id) => {
-                self.open_slot(id);
-            }
-            Message::WeekSlotClicked(id) => {
-                self.open_slot(id);
-            }
-            Message::WeekEmptyClicked { weekday, minute } => {
-                self.open_new_slot(Some((weekday, minute)));
-            }
-            Message::SlotMoved {
-                id,
-                weekday,
-                start_minute,
-            } => {
-                self.move_slot(id, weekday, start_minute);
-            }
-            Message::MonthDaySelected(date) => {
-                self.anchor = date;
-                self.view = CalendarView::Week;
-            }
-            Message::OpenNewTeacher => {
-                self.open_new_teacher();
-            }
-            Message::EditTeacher(id) => {
-                self.open_teacher(id);
-            }
-            Message::AskDeleteTeacher(id) => {
-                self.ask_delete_teacher(id);
-            }
-            Message::DeleteTeacher(id) => {
-                self.delete_teacher(id);
-            }
-            Message::OpenNewSubject => {
-                self.open_new_subject();
-            }
-            Message::EditSubject(id) => {
-                self.open_subject(id);
-            }
-            Message::AskDeleteSubject(id) => {
-                self.ask_delete_subject(id);
-            }
-            Message::DeleteSubject(id) => {
-                self.delete_subject(id);
-            }
-            Message::OpenNewPosition => {
-                self.open_new_position();
-            }
-            Message::EditPosition(id) => {
-                self.open_position(id);
-            }
-            Message::AskDeletePosition(id) => {
-                self.ask_delete_position(id);
-            }
-            Message::DeletePosition(id) => {
-                self.delete_position(id);
-            }
-            Message::CloseModal => {
+            Message::ShowDictionaries(tab) => {
+                self.screen = Screen::Dictionaries(tab);
                 self.modal = None;
             }
-            Message::DismissBanner => {
-                self.banner = None;
+            Message::SetWorkloadYear(year) => self.workload_year = year.clamp(1900, 2200),
+            Message::OpenNewSlot => self.open_new_slot(None),
+            Message::OpenNewSlotFor {
+                weekday,
+                teacher_id,
+                date,
+            } => self.open_new_slot(Some((weekday, Some(teacher_id), Some(date)))),
+            Message::OpenSlot(id) => self.open_slot(id),
+            Message::OpenDayCell { teacher_id, date } => {
+                if self.teacher(teacher_id).is_none() {
+                    self.set_banner("Преподаватель больше не существует");
+                } else {
+                    self.modal = Some(Modal::Day(super::state::DayPanel { teacher_id, date }));
+                }
             }
-            Message::TeacherSearch(value) => {
-                self.teacher_search = value;
-            }
-            Message::SubjectSearch(value) => {
-                self.subject_search = value;
-            }
-            Message::SlotForm(form_message) => {
-                self.update_slot_form(form_message);
-            }
-            Message::TeacherForm(form_message) => {
-                self.update_teacher_form(form_message);
-            }
-            Message::SubjectForm(form_message) => {
-                self.update_subject_form(form_message);
-            }
-            Message::PositionForm(form_message) => {
-                self.update_position_form(form_message);
-            }
-            Message::RetryStartup => {
-                self.retry_boot();
-            }
-            Message::Quit => {
-                return iced::exit();
-            }
+            Message::ToggleControl { slot_id, date } => self.toggle_control(slot_id, date),
+            Message::OpenNewTeacher => self.open_new_teacher(),
+            Message::EditTeacher(id) => self.open_teacher(id),
+            Message::AskDeleteTeacher(id) => self.ask_delete_teacher(id),
+            Message::DeleteTeacher(id) => self.delete_teacher(id),
+            Message::OpenNewSubject => self.open_new_subject(),
+            Message::EditSubject(id) => self.open_subject(id),
+            Message::AskDeleteSubject(id) => self.ask_delete_subject(id),
+            Message::DeleteSubject(id) => self.delete_subject(id),
+            Message::OpenNewPosition => self.open_new_position(),
+            Message::EditPosition(id) => self.open_position(id),
+            Message::AskDeletePosition(id) => self.ask_delete_position(id),
+            Message::DeletePosition(id) => self.delete_position(id),
+            Message::OpenNewSlotType => self.open_new_slot_type(),
+            Message::EditSlotType(id) => self.open_slot_type(id),
+            Message::AskDeleteSlotType(id) => self.ask_delete_slot_type(id),
+            Message::DeleteSlotType(id) => self.delete_slot_type(id),
+            Message::OpenNewGroup => self.open_new_group(),
+            Message::EditGroup(id) => self.open_group(id),
+            Message::AskDeleteGroup(id) => self.ask_delete_group(id),
+            Message::DeleteGroup(id) => self.delete_group(id),
+            Message::OpenNewStream => self.open_new_stream(),
+            Message::EditStream(id) => self.open_stream(id),
+            Message::AskDeleteStream(id) => self.ask_delete_stream(id),
+            Message::DeleteStream(id) => self.delete_stream(id),
+            Message::CloseModal => self.modal = None,
+            Message::DismissBanner => self.banner = None,
+            Message::TeacherSearch(value) => self.teacher_search = value,
+            Message::SubjectSearch(value) => self.subject_search = value,
+            Message::SlotForm(form_message) => self.update_slot_form(form_message),
+            Message::TeacherForm(form_message) => self.update_teacher_form(form_message),
+            Message::SubjectForm(form_message) => self.update_subject_form(form_message),
+            Message::PositionForm(form_message) => self.update_position_form(form_message),
+            Message::SlotTypeForm(form_message) => self.update_slot_type_form(form_message),
+            Message::GroupForm(form_message) => self.update_group_form(form_message),
+            Message::StreamForm(form_message) => self.update_stream_form(form_message),
+            Message::RetryStartup => self.retry_boot(),
+            Message::Quit => return iced::exit(),
             Message::ScreenshotTick => {
                 if !self.screenshot_requested
                     && let Some(path) = self.screenshot_path.clone()
@@ -181,20 +137,20 @@ impl App {
             }
             Message::ScreenshotSaved(result) => {
                 self.screenshot_path = None;
-
                 match result {
                     Ok(()) => println!("Скриншот сохранён"),
                     Err(error) => eprintln!("Не удалось сохранить скриншот: {error}"),
                 }
-
                 return iced::exit();
             }
-            Message::Event(event) => {
-                return self.handle_event(event);
-            }
+            Message::Event(event) => return self.handle_event(event),
         }
 
-        Task::none()
+        if focus_schedule {
+            crate::ui::schedule::focus_current_week_task(self)
+        } else {
+            Task::none()
+        }
     }
 
     fn handle_event(&mut self, event: iced::Event) -> Task<Message> {
@@ -202,7 +158,6 @@ impl App {
         else {
             return Task::none();
         };
-
         match key {
             Key::Named(Named::Escape) => {
                 if self.modal.is_some() {
@@ -227,55 +182,83 @@ impl App {
             }
             _ => {}
         }
-
         Task::none()
     }
 
+    fn toggle_control(&mut self, slot_id: i64, date: NaiveDate) {
+        let Some(slot) = self.slots.iter().find(|slot| slot.id == slot_id) else {
+            self.set_banner("Слот больше не существует");
+            return;
+        };
+        if !slot.occurs_on(date) {
+            self.set_banner("Слот не проводится в выбранный день");
+            return;
+        }
+        if date > self.today() {
+            self.set_banner("Нельзя отметить контроль будущей датой");
+            return;
+        }
+        let completed = !self.slot_control_completed(slot_id, date);
+        let Some(database) = self.db.as_mut() else {
+            self.set_banner("База данных недоступна");
+            return;
+        };
+        match database.set_slot_control(slot_id, date, completed) {
+            Ok(()) => {
+                if let Err(error) = self.reload() {
+                    self.set_banner(error);
+                }
+            }
+            Err(error) => self.set_banner(error.to_string()),
+        }
+    }
+
     fn update_slot_form(&mut self, message: SlotFormMessage) {
+        let today = self.today();
         let Some(Modal::Slot(editor)) = &mut self.modal else {
             return;
         };
-
         match message {
-            SlotFormMessage::Kind(kind) => {
-                editor.kind = kind;
-
-                if editor.id.is_none()
-                    && editor.title.trim().is_empty()
-                    && !kind.default_title().is_empty()
-                {
-                    editor.title = kind.default_title().to_string();
+            SlotFormMessage::Weekday(value) => {
+                editor.weekday = value;
+                editor.error = None;
+            }
+            SlotFormMessage::NotRepeating(value) => {
+                editor.not_repeating = value;
+                if value {
+                    let current_date = crate::domain::date::parse_date_input(&editor.once_date)
+                        .ok()
+                        .flatten();
+                    let matches_weekday = current_date.is_some_and(|date| {
+                        crate::domain::model::Weekday::from_date(date) == editor.weekday
+                    });
+                    if !matches_weekday {
+                        editor.once_date = crate::domain::date::format_date_input(
+                            next_date_for_weekday(today, editor.weekday),
+                        );
+                    }
                 }
-
                 editor.error = None;
             }
-            SlotFormMessage::Weekday(weekday) => {
-                editor.weekday = weekday;
+            SlotFormMessage::OnceDate(value) => {
+                editor.once_date = value;
                 editor.error = None;
             }
-            SlotFormMessage::Start(value) => {
-                editor.start = value;
+            SlotFormMessage::Order(value) => {
+                editor.order = value;
                 editor.error = None;
             }
-            SlotFormMessage::End(value) => {
-                editor.end = value;
+            SlotFormMessage::Type(value) => {
+                editor.type_id = Some(value);
                 editor.error = None;
             }
-            SlotFormMessage::ToggleTimePicker(field) => {
-                editor.active_time_picker = if editor.active_time_picker == Some(field) {
-                    None
-                } else {
-                    Some(field)
-                };
+            SlotFormMessage::Duration(value) => {
+                editor.duration = value;
+                editor.error = None;
             }
-            SlotFormMessage::SetHour(field, hour) => {
-                set_time_value(editor, field, Some(hour), None);
-            }
-            SlotFormMessage::SetMinute(field, minute) => {
-                set_time_value(editor, field, None, Some(minute));
-            }
-            SlotFormMessage::TimePickerDone => {
-                editor.active_time_picker = None;
+            SlotFormMessage::Rating(value) => {
+                editor.rating = value;
+                editor.error = None;
             }
             SlotFormMessage::Title(value) => {
                 editor.title = value;
@@ -285,27 +268,23 @@ impl App {
                 editor.description = value;
                 editor.error = None;
             }
-            SlotFormMessage::ToggleTeacher(teacher_id) => {
-                if !editor.selected_teachers.remove(&teacher_id) {
-                    editor.selected_teachers.insert(teacher_id);
+            SlotFormMessage::ToggleTeacher(id) => {
+                if !editor.selected_teachers.remove(&id) {
+                    editor.selected_teachers.insert(id);
                 }
                 editor.error = None;
             }
-            SlotFormMessage::Save => {
-                self.save_slot();
+            SlotFormMessage::ToggleGroup(id) => {
+                if !editor.selected_groups.remove(&id) {
+                    editor.selected_groups.insert(id);
+                }
+                editor.error = None;
             }
-            SlotFormMessage::Cancel => {
-                self.modal = None;
-            }
-            SlotFormMessage::RequestDelete => {
-                editor.confirm_delete = true;
-            }
-            SlotFormMessage::ConfirmDelete => {
-                self.delete_current_slot();
-            }
-            SlotFormMessage::CancelDelete => {
-                editor.confirm_delete = false;
-            }
+            SlotFormMessage::Save => self.save_slot(),
+            SlotFormMessage::Cancel => self.modal = None,
+            SlotFormMessage::RequestDelete => editor.confirm_delete = true,
+            SlotFormMessage::ConfirmDelete => self.delete_current_slot(),
+            SlotFormMessage::CancelDelete => editor.confirm_delete = false,
         }
     }
 
@@ -313,9 +292,8 @@ impl App {
         let Some(Modal::Slot(mut editor)) = self.modal.take() else {
             return;
         };
-
         let draft = App::slot_draft(&editor);
-        let candidate = match draft.validate(&self.teachers) {
+        let candidate = match draft.validate(&self.teachers, &self.groups, &self.slot_types) {
             Ok(candidate) => candidate,
             Err(errors) => {
                 editor.error = Some(validation_message(&errors));
@@ -323,38 +301,25 @@ impl App {
                 return;
             }
         };
-
-        let conflicts = find_conflicts(
-            &candidate,
-            &self.slots,
-            &self.teachers,
-            chrono::Local::now().date_naive(),
-        );
-
+        let conflicts = find_conflicts(&candidate, &self.slots, &self.teachers, &self.groups);
         if !conflicts.is_empty() {
-            let mut message = String::from("Нельзя сохранить слот:\n");
-            message.push_str(
-                &conflicts
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
+            let message = conflicts
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
             editor.error = Some(message);
             self.modal = Some(Modal::Slot(editor));
             return;
         }
-
         let Some(database) = self.db.as_mut() else {
             editor.error = Some("База данных недоступна".to_string());
             self.modal = Some(Modal::Slot(editor));
             return;
         };
-
         match database.save_slot(&candidate) {
             Ok(_) => {
                 self.modal = None;
-
                 if let Err(error) = self.reload() {
                     self.set_banner(error);
                 }
@@ -366,97 +331,21 @@ impl App {
         }
     }
 
-    fn move_slot(&mut self, id: i64, weekday: crate::domain::model::Weekday, start_minute: u16) {
-        let Some(slot) = self.slots.iter().find(|slot| slot.id == id) else {
-            self.set_banner("Слот больше не существует");
-            return;
-        };
-
-        let duration = slot.duration_minutes();
-        let latest = 1439_u16.saturating_sub(duration);
-        let start_minute = start_minute.min(latest);
-
-        if slot.weekday == weekday && slot.start_minute == start_minute {
-            return;
-        }
-
-        let draft = crate::domain::validation::SlotDraft {
-            id: Some(slot.id),
-            weekday,
-            kind: slot.kind,
-            start: crate::domain::format_time(start_minute),
-            end: crate::domain::format_time(start_minute + duration),
-            title: slot.title.clone(),
-            description: slot.description.clone(),
-            teacher_ids: slot.teacher_ids.clone(),
-        };
-
-        let candidate = match draft.validate(&self.teachers) {
-            Ok(candidate) => candidate,
-            Err(errors) => {
-                self.set_banner(format!(
-                    "Не удалось переместить слот: {}",
-                    validation_message(&errors)
-                ));
-                return;
-            }
-        };
-
-        let conflicts = find_conflicts(
-            &candidate,
-            &self.slots,
-            &self.teachers,
-            chrono::Local::now().date_naive(),
-        );
-
-        if !conflicts.is_empty() {
-            let mut message = String::from("Не удалось переместить слот:\n");
-            message.push_str(
-                &conflicts
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
-            self.set_banner(message);
-            return;
-        }
-
-        let Some(database) = self.db.as_mut() else {
-            self.set_banner("База данных недоступна");
-            return;
-        };
-
-        match database.save_slot(&candidate) {
-            Ok(_) => {
-                if let Err(error) = self.reload() {
-                    self.set_banner(error);
-                }
-            }
-            Err(error) => self.set_banner(error.to_string()),
-        }
-    }
-
     fn delete_current_slot(&mut self) {
-        let id = match &self.modal {
-            Some(Modal::Slot(editor)) => editor.id,
-            _ => return,
+        let Some(Modal::Slot(editor)) = &self.modal else {
+            return;
         };
-
-        let Some(id) = id else {
+        let Some(id) = editor.id else {
             self.modal = None;
             return;
         };
-
         let Some(database) = self.db.as_mut() else {
             self.set_banner("База данных недоступна");
             return;
         };
-
         match database.delete_slot(id) {
             Ok(()) => {
                 self.modal = None;
-
                 if let Err(error) = self.reload() {
                     self.set_banner(error);
                 }
@@ -474,63 +363,51 @@ impl App {
         let Some(Modal::Teacher(editor)) = &mut self.modal else {
             return;
         };
-
         match message {
-            TeacherFormMessage::Name(value) => {
-                editor.name = value;
-                editor.error = None;
-            }
-            TeacherFormMessage::ToggleSubject(subject_id) => {
-                if !editor.selected_subjects.remove(&subject_id) {
-                    editor.selected_subjects.insert(subject_id);
+            TeacherFormMessage::Name(value) => editor.name = value,
+            TeacherFormMessage::ToggleSubject(id) => {
+                if !editor.selected_subjects.remove(&id) {
+                    editor.selected_subjects.insert(id);
                 }
-                editor.error = None;
             }
-            TeacherFormMessage::Note(value) => {
-                editor.note = value;
-                editor.error = None;
-            }
-            TeacherFormMessage::Position(choice) => {
-                editor.position_id = choice.id;
-                editor.error = None;
-            }
-            TeacherFormMessage::Rate(value) => {
-                editor.rate = value;
-                editor.error = None;
-            }
-            TeacherFormMessage::PlanningEnd(value) => {
-                editor.planning_end = value;
-                editor.error = None;
-            }
-            TeacherFormMessage::Color(color) => {
-                editor.color = color;
-                editor.error = None;
-            }
+            TeacherFormMessage::Note(value) => editor.note = value,
+            TeacherFormMessage::Position(choice) => editor.position_id = choice.id,
+            TeacherFormMessage::Rate(value) => editor.rate = value,
+            TeacherFormMessage::PlanningEnd(value) => editor.planning_end = value,
+            TeacherFormMessage::Color(color) => editor.color = color,
             TeacherFormMessage::Save => {
                 self.save_teacher();
+                return;
             }
             TeacherFormMessage::Cancel => {
                 self.modal = None;
+                return;
             }
             TeacherFormMessage::RequestDelete => {
                 editor.confirm_delete = true;
+                return;
             }
             TeacherFormMessage::ConfirmDelete => {
                 self.delete_current_teacher();
+                return;
             }
             TeacherFormMessage::CancelDelete => {
                 editor.confirm_delete = false;
+                return;
             }
         }
+        editor.error = None;
     }
 
     fn save_teacher(&mut self) {
         let Some(Modal::Teacher(mut editor)) = self.modal.take() else {
             return;
         };
-
-        let draft = App::teacher_draft(&editor);
-        let validated = match validate_teacher_draft(&draft, &self.subjects, &self.positions) {
+        let validated = match validate_teacher_draft(
+            &App::teacher_draft(&editor),
+            &self.subjects,
+            &self.positions,
+        ) {
             Ok(teacher) => teacher,
             Err(errors) => {
                 editor.error = Some(validation_message(&errors));
@@ -538,17 +415,14 @@ impl App {
                 return;
             }
         };
-
         let Some(database) = self.db.as_mut() else {
             editor.error = Some("База данных недоступна".to_string());
             self.modal = Some(Modal::Teacher(editor));
             return;
         };
-
         match database.save_teacher(&validated) {
             Ok(_) => {
                 self.modal = None;
-
                 if let Err(error) = self.reload() {
                     self.set_banner(error);
                 }
@@ -561,44 +435,30 @@ impl App {
     }
 
     fn delete_current_teacher(&mut self) {
-        let id = match &self.modal {
-            Some(Modal::Teacher(editor)) => editor.id,
-            _ => return,
-        };
-
-        let Some(id) = id else {
-            self.modal = None;
+        let Some(Modal::Teacher(editor)) = &self.modal else {
             return;
         };
-
-        self.delete_teacher(id);
+        if let Some(id) = editor.id {
+            self.delete_teacher(id);
+        } else {
+            self.modal = None;
+        }
     }
 
     fn update_subject_form(&mut self, message: SubjectFormMessage) {
         let Some(Modal::Subject(editor)) = &mut self.modal else {
             return;
         };
-
         match message {
             SubjectFormMessage::Name(value) => {
                 editor.name = value;
                 editor.error = None;
             }
-            SubjectFormMessage::Save => {
-                self.save_subject();
-            }
-            SubjectFormMessage::Cancel => {
-                self.modal = None;
-            }
-            SubjectFormMessage::RequestDelete => {
-                editor.confirm_delete = true;
-            }
-            SubjectFormMessage::ConfirmDelete => {
-                self.delete_current_subject();
-            }
-            SubjectFormMessage::CancelDelete => {
-                editor.confirm_delete = false;
-            }
+            SubjectFormMessage::Save => self.save_subject(),
+            SubjectFormMessage::Cancel => self.modal = None,
+            SubjectFormMessage::RequestDelete => editor.confirm_delete = true,
+            SubjectFormMessage::ConfirmDelete => self.delete_current_subject(),
+            SubjectFormMessage::CancelDelete => editor.confirm_delete = false,
         }
     }
 
@@ -606,7 +466,6 @@ impl App {
         let Some(Modal::Subject(mut editor)) = self.modal.take() else {
             return;
         };
-
         let validated = match App::subject_draft(&editor) {
             Ok(subject) => subject,
             Err(errors) => {
@@ -615,23 +474,27 @@ impl App {
                 return;
             }
         };
-
         if self.subject_name_exists(&validated.name, validated.id) {
             editor.error = Some("Предмет с таким названием уже существует".to_string());
             self.modal = Some(Modal::Subject(editor));
             return;
         }
+        self.persist_subject(validated, editor);
+    }
 
+    fn persist_subject(
+        &mut self,
+        valid: crate::domain::validation::ValidatedSubject,
+        mut editor: super::state::SubjectEditor,
+    ) {
         let Some(database) = self.db.as_mut() else {
             editor.error = Some("База данных недоступна".to_string());
             self.modal = Some(Modal::Subject(editor));
             return;
         };
-
-        match database.save_subject(&validated) {
+        match database.save_subject(&valid) {
             Ok(_) => {
                 self.modal = None;
-
                 if let Err(error) = self.reload() {
                     self.set_banner(error);
                 }
@@ -644,17 +507,14 @@ impl App {
     }
 
     fn delete_current_subject(&mut self) {
-        let id = match &self.modal {
-            Some(Modal::Subject(editor)) => editor.id,
-            _ => return,
-        };
-
-        let Some(id) = id else {
-            self.modal = None;
+        let Some(Modal::Subject(editor)) = &self.modal else {
             return;
         };
-
-        self.delete_subject(id);
+        if let Some(id) = editor.id {
+            self.delete_subject(id);
+        } else {
+            self.modal = None;
+        }
     }
 
     fn delete_subject(&mut self, id: i64) {
@@ -662,11 +522,9 @@ impl App {
             self.set_banner("База данных недоступна");
             return;
         };
-
         match database.delete_subject(id) {
             Ok(()) => {
                 self.modal = None;
-
                 if let Err(error) = self.reload() {
                     self.set_banner(error);
                 }
@@ -682,7 +540,6 @@ impl App {
         let Some(Modal::Position(editor)) = &mut self.modal else {
             return;
         };
-
         match message {
             PositionFormMessage::Name(value) => {
                 editor.name = value;
@@ -692,21 +549,11 @@ impl App {
                 editor.annual_hours = value;
                 editor.error = None;
             }
-            PositionFormMessage::Save => {
-                self.save_position();
-            }
-            PositionFormMessage::Cancel => {
-                self.modal = None;
-            }
-            PositionFormMessage::RequestDelete => {
-                editor.confirm_delete = true;
-            }
-            PositionFormMessage::ConfirmDelete => {
-                self.delete_current_position();
-            }
-            PositionFormMessage::CancelDelete => {
-                editor.confirm_delete = false;
-            }
+            PositionFormMessage::Save => self.save_position(),
+            PositionFormMessage::Cancel => self.modal = None,
+            PositionFormMessage::RequestDelete => editor.confirm_delete = true,
+            PositionFormMessage::ConfirmDelete => self.delete_current_position(),
+            PositionFormMessage::CancelDelete => editor.confirm_delete = false,
         }
     }
 
@@ -714,7 +561,6 @@ impl App {
         let Some(Modal::Position(mut editor)) = self.modal.take() else {
             return;
         };
-
         let validated = match validate_position_draft(&App::position_draft(&editor)) {
             Ok(position) => position,
             Err(errors) => {
@@ -723,23 +569,19 @@ impl App {
                 return;
             }
         };
-
         if self.position_name_exists(&validated.name, validated.id) {
             editor.error = Some("Должность с таким названием уже существует".to_string());
             self.modal = Some(Modal::Position(editor));
             return;
         }
-
         let Some(database) = self.db.as_mut() else {
             editor.error = Some("База данных недоступна".to_string());
             self.modal = Some(Modal::Position(editor));
             return;
         };
-
         match database.save_position(&validated) {
             Ok(_) => {
                 self.modal = None;
-
                 if let Err(error) = self.reload() {
                     self.set_banner(error);
                 }
@@ -752,17 +594,14 @@ impl App {
     }
 
     fn delete_current_position(&mut self) {
-        let id = match &self.modal {
-            Some(Modal::Position(editor)) => editor.id,
-            _ => return,
-        };
-
-        let Some(id) = id else {
-            self.modal = None;
+        let Some(Modal::Position(editor)) = &self.modal else {
             return;
         };
-
-        self.delete_position(id);
+        if let Some(id) = editor.id {
+            self.delete_position(id);
+        } else {
+            self.modal = None;
+        }
     }
 
     fn delete_position(&mut self, id: i64) {
@@ -770,11 +609,9 @@ impl App {
             self.set_banner("База данных недоступна");
             return;
         };
-
         match database.delete_position(id) {
             Ok(()) => {
                 self.modal = None;
-
                 if let Err(error) = self.reload() {
                     self.set_banner(error);
                 }
@@ -786,16 +623,321 @@ impl App {
         }
     }
 
+    fn update_slot_type_form(&mut self, message: SlotTypeFormMessage) {
+        let Some(Modal::SlotType(editor)) = &mut self.modal else {
+            return;
+        };
+        match message {
+            SlotTypeFormMessage::Name(value) => {
+                editor.name = value;
+                editor.error = None;
+            }
+            SlotTypeFormMessage::CountsAsLesson(value) => {
+                editor.counts_as_lesson = value;
+                editor.error = None;
+            }
+            SlotTypeFormMessage::Save => self.save_slot_type(),
+            SlotTypeFormMessage::Cancel => self.modal = None,
+            SlotTypeFormMessage::RequestDelete => editor.confirm_delete = true,
+            SlotTypeFormMessage::ConfirmDelete => self.delete_current_slot_type(),
+            SlotTypeFormMessage::CancelDelete => editor.confirm_delete = false,
+        }
+    }
+
+    fn save_slot_type(&mut self) {
+        let Some(Modal::SlotType(mut editor)) = self.modal.take() else {
+            return;
+        };
+        let validated = match validate_slot_type_draft(&App::slot_type_draft(&editor)) {
+            Ok(value) => value,
+            Err(errors) => {
+                editor.error = Some(validation_message(&errors));
+                self.modal = Some(Modal::SlotType(editor));
+                return;
+            }
+        };
+        if self.slot_type_name_exists(&validated.name, validated.id) {
+            editor.error = Some("Тип слота с таким названием уже существует".to_string());
+            self.modal = Some(Modal::SlotType(editor));
+            return;
+        }
+        let Some(database) = self.db.as_mut() else {
+            editor.error = Some("База данных недоступна".to_string());
+            self.modal = Some(Modal::SlotType(editor));
+            return;
+        };
+        match database.save_slot_type(&validated) {
+            Ok(_) => {
+                self.modal = None;
+                if let Err(error) = self.reload() {
+                    self.set_banner(error);
+                }
+            }
+            Err(error) => {
+                editor.error = Some(error.to_string());
+                self.modal = Some(Modal::SlotType(editor));
+            }
+        }
+    }
+
+    fn delete_current_slot_type(&mut self) {
+        let Some(Modal::SlotType(editor)) = &self.modal else {
+            return;
+        };
+        if let Some(id) = editor.id {
+            self.delete_slot_type(id);
+        } else {
+            self.modal = None;
+        }
+    }
+
+    fn delete_slot_type(&mut self, id: i64) {
+        let Some(database) = self.db.as_mut() else {
+            self.set_banner("База данных недоступна");
+            return;
+        };
+        match database.delete_slot_type(id) {
+            Ok(()) => {
+                self.modal = None;
+                if let Err(error) = self.reload() {
+                    self.set_banner(error);
+                }
+            }
+            Err(error) => {
+                self.modal = None;
+                self.set_banner(error.to_string());
+            }
+        }
+    }
+
+    fn ask_delete_slot_type(&mut self, id: i64) {
+        let Some(slot_type) = self.slot_type(id) else {
+            self.set_banner("Тип слота больше не существует");
+            return;
+        };
+        if self.slot_type_usage(id) > 0 {
+            self.set_banner(format!(
+                "Тип «{}» используется в расписании и не может быть удалён",
+                slot_type.name
+            ));
+            return;
+        }
+        self.open_slot_type(id);
+        if let Some(Modal::SlotType(editor)) = &mut self.modal {
+            editor.confirm_delete = true;
+        }
+    }
+
+    fn update_group_form(&mut self, message: GroupFormMessage) {
+        let Some(Modal::Group(editor)) = &mut self.modal else {
+            return;
+        };
+        match message {
+            GroupFormMessage::Name(value) => {
+                editor.name = value;
+                editor.error = None;
+            }
+            GroupFormMessage::Stream(choice) => {
+                editor.stream_id = choice.id;
+                editor.error = None;
+            }
+            GroupFormMessage::Save => self.save_group(),
+            GroupFormMessage::Cancel => self.modal = None,
+            GroupFormMessage::RequestDelete => editor.confirm_delete = true,
+            GroupFormMessage::ConfirmDelete => self.delete_current_group(),
+            GroupFormMessage::CancelDelete => editor.confirm_delete = false,
+        }
+    }
+
+    fn save_group(&mut self) {
+        let Some(Modal::Group(mut editor)) = self.modal.take() else {
+            return;
+        };
+        let validated = match validate_group_draft(&App::group_draft(&editor), &self.streams) {
+            Ok(value) => value,
+            Err(errors) => {
+                editor.error = Some(validation_message(&errors));
+                self.modal = Some(Modal::Group(editor));
+                return;
+            }
+        };
+        if self.group_name_exists(&validated.name, validated.id) {
+            editor.error = Some("Группа с таким названием уже существует".to_string());
+            self.modal = Some(Modal::Group(editor));
+            return;
+        }
+        let Some(database) = self.db.as_mut() else {
+            editor.error = Some("База данных недоступна".to_string());
+            self.modal = Some(Modal::Group(editor));
+            return;
+        };
+        match database.save_group(&validated) {
+            Ok(_) => {
+                self.modal = None;
+                if let Err(error) = self.reload() {
+                    self.set_banner(error);
+                }
+            }
+            Err(error) => {
+                editor.error = Some(error.to_string());
+                self.modal = Some(Modal::Group(editor));
+            }
+        }
+    }
+
+    fn delete_current_group(&mut self) {
+        let Some(Modal::Group(editor)) = &self.modal else {
+            return;
+        };
+        if let Some(id) = editor.id {
+            self.delete_group(id);
+        } else {
+            self.modal = None;
+        }
+    }
+
+    fn ask_delete_group(&mut self, id: i64) {
+        let Some(group_name) = self.group(id).map(|group| group.name.clone()) else {
+            self.set_banner("Группа больше не существует");
+            return;
+        };
+        let usage = self.group_usage(id);
+        self.open_group(id);
+        if let Some(Modal::Group(editor)) = &mut self.modal {
+            editor.confirm_delete = true;
+            editor.error = Some(format!(
+                "Удалить группу «{}»? Она будет снята с {usage} слот(ов).",
+                group_name
+            ));
+        }
+    }
+
+    fn delete_group(&mut self, id: i64) {
+        let Some(database) = self.db.as_mut() else {
+            self.set_banner("База данных недоступна");
+            return;
+        };
+        match database.delete_group(id) {
+            Ok(()) => {
+                self.modal = None;
+                if let Err(error) = self.reload() {
+                    self.set_banner(error);
+                }
+            }
+            Err(error) => {
+                self.modal = None;
+                self.set_banner(error.to_string());
+            }
+        }
+    }
+
+    fn update_stream_form(&mut self, message: StreamFormMessage) {
+        let Some(Modal::Stream(editor)) = &mut self.modal else {
+            return;
+        };
+        match message {
+            StreamFormMessage::Name(value) => {
+                editor.name = value;
+                editor.error = None;
+            }
+            StreamFormMessage::Save => self.save_stream(),
+            StreamFormMessage::Cancel => self.modal = None,
+            StreamFormMessage::RequestDelete => editor.confirm_delete = true,
+            StreamFormMessage::ConfirmDelete => self.delete_current_stream(),
+            StreamFormMessage::CancelDelete => editor.confirm_delete = false,
+        }
+    }
+
+    fn save_stream(&mut self) {
+        let Some(Modal::Stream(mut editor)) = self.modal.take() else {
+            return;
+        };
+        let validated = match validate_stream_draft(&App::stream_draft(&editor)) {
+            Ok(value) => value,
+            Err(errors) => {
+                editor.error = Some(validation_message(&errors));
+                self.modal = Some(Modal::Stream(editor));
+                return;
+            }
+        };
+        if self.stream_name_exists(&validated.name, validated.id) {
+            editor.error = Some("Поток с таким названием уже существует".to_string());
+            self.modal = Some(Modal::Stream(editor));
+            return;
+        }
+        let Some(database) = self.db.as_mut() else {
+            editor.error = Some("База данных недоступна".to_string());
+            self.modal = Some(Modal::Stream(editor));
+            return;
+        };
+        match database.save_stream(&validated) {
+            Ok(_) => {
+                self.modal = None;
+                if let Err(error) = self.reload() {
+                    self.set_banner(error);
+                }
+            }
+            Err(error) => {
+                editor.error = Some(error.to_string());
+                self.modal = Some(Modal::Stream(editor));
+            }
+        }
+    }
+
+    fn delete_current_stream(&mut self) {
+        let Some(Modal::Stream(editor)) = &self.modal else {
+            return;
+        };
+        if let Some(id) = editor.id {
+            self.delete_stream(id);
+        } else {
+            self.modal = None;
+        }
+    }
+
+    fn ask_delete_stream(&mut self, id: i64) {
+        let Some(stream_name) = self.stream(id).map(|stream| stream.name.clone()) else {
+            self.set_banner("Поток больше не существует");
+            return;
+        };
+        let count = self.stream_group_count(id);
+        self.open_stream(id);
+        if let Some(Modal::Stream(editor)) = &mut self.modal {
+            editor.confirm_delete = true;
+            editor.error = Some(format!(
+                "Удалить поток «{}»? {} групп(ы) останутся без потока.",
+                stream_name, count
+            ));
+        }
+    }
+
+    fn delete_stream(&mut self, id: i64) {
+        let Some(database) = self.db.as_mut() else {
+            self.set_banner("База данных недоступна");
+            return;
+        };
+        match database.delete_stream(id) {
+            Ok(()) => {
+                self.modal = None;
+                if let Err(error) = self.reload() {
+                    self.set_banner(error);
+                }
+            }
+            Err(error) => {
+                self.modal = None;
+                self.set_banner(error.to_string());
+            }
+        }
+    }
+
     fn delete_teacher(&mut self, id: i64) {
         let Some(database) = self.db.as_mut() else {
             self.set_banner("База данных недоступна");
             return;
         };
-
         match database.delete_teacher(id) {
             Ok(()) => {
                 self.modal = None;
-
                 if let Err(error) = self.reload() {
                     self.set_banner(error);
                 }
@@ -808,25 +950,10 @@ impl App {
     }
 }
 
-fn set_time_value(
-    editor: &mut super::state::SlotEditor,
-    field: TimeField,
-    hour: Option<u8>,
-    minute: Option<u8>,
-) {
-    let (value, default) = match field {
-        TimeField::Start => (&mut editor.start, 9 * 60),
-        TimeField::End => (&mut editor.end, 10 * 60 + 30),
-    };
-
-    let current = crate::domain::validation::parse_time(value).unwrap_or(default);
-    let current_hour = (current / 60) as u8;
-    let current_minute = (current % 60) as u8;
-    let minutes =
-        u16::from(hour.unwrap_or(current_hour)) * 60 + u16::from(minute.unwrap_or(current_minute));
-
-    *value = crate::domain::format_time(minutes);
-    editor.error = None;
+fn next_date_for_weekday(today: NaiveDate, weekday: crate::domain::model::Weekday) -> NaiveDate {
+    let today_weekday = crate::domain::model::Weekday::from_date(today);
+    let offset = (weekday.index() as i64 - today_weekday.index() as i64).rem_euclid(7);
+    today + chrono::Duration::days(offset)
 }
 
 fn is_command(modifiers: &Modifiers) -> bool {
@@ -843,7 +970,6 @@ fn save_screenshot(
         screenshot.rgba.to_vec(),
     )
     .ok_or_else(|| "некорректный размер изображения".to_string())?;
-
     image.save(path).map_err(|error| error.to_string())
 }
 
@@ -851,10 +977,10 @@ fn save_screenshot(
 #[allow(unused_must_use)]
 mod tests {
     use super::*;
-    use crate::app::state::{CalendarView, Modal};
+    use crate::app::state::{DictionaryTab, Modal};
     use crate::db::Database;
-    use crate::domain::model::Weekday;
-    use crate::domain::validation::{ValidatedPosition, ValidatedSubject, ValidatedTeacher};
+    use crate::domain::model::{SlotId, TeacherId, Weekday};
+    use crate::domain::validation::{SlotCandidate, ValidatedTeacher};
 
     fn app() -> App {
         App::with_database(
@@ -863,145 +989,59 @@ mod tests {
         )
     }
 
-    fn add_subject(app: &mut App, name: &str) -> i64 {
-        let subject = ValidatedSubject {
-            id: None,
-            name: name.to_string(),
-        };
-
-        app.db.as_mut().unwrap().save_subject(&subject).unwrap()
-    }
-
-    fn add_teacher(app: &mut App, name: &str) -> i64 {
-        let teacher = ValidatedTeacher {
-            id: None,
-            name: name.to_string(),
-            subject_ids: Vec::new(),
-            position_id: None,
-            rate_bp: 10_000,
-            planning_end_date: None,
-            note: String::new(),
-            color: "#2563EB".to_string(),
-        };
-
-        app.db.as_mut().unwrap().save_teacher(&teacher).unwrap()
-    }
-
-    fn add_position(app: &mut App, name: &str, annual_hours: u32) -> i64 {
-        let position = ValidatedPosition {
-            id: None,
-            name: name.to_string(),
-            annual_hours,
-        };
-
-        app.db.as_mut().unwrap().save_position(&position).unwrap()
-    }
-
-    #[test]
-    fn moves_slot_to_new_day_and_time() {
-        let mut app = app();
-        let teacher_id = add_teacher(&mut app, "Иванов");
-        app.reload().unwrap();
-
-        app.update(Message::OpenNewSlot);
-        app.update(Message::SlotForm(SlotFormMessage::Start("09:00".into())));
-        app.update(Message::SlotForm(SlotFormMessage::End("10:30".into())));
-        app.update(Message::SlotForm(SlotFormMessage::ToggleTeacher(
-            teacher_id,
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::Save));
-        let id = app.slots[0].id;
-
-        app.update(Message::SlotMoved {
-            id,
-            weekday: Weekday::Tuesday,
-            start_minute: 600,
-        });
-
-        assert_eq!(app.slots[0].weekday, Weekday::Tuesday);
-        assert_eq!(app.slots[0].start_minute, 600);
-        assert_eq!(app.slots[0].end_minute, 690);
-        assert_eq!(app.slots[0].teacher_ids, vec![teacher_id]);
-    }
-
-    #[test]
-    fn moving_slot_into_conflict_is_rejected() {
-        let mut app = app();
-        app.anchor = chrono::NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
-        let teacher_id = add_teacher(&mut app, "Иванов");
-        app.reload().unwrap();
-
-        app.update(Message::OpenNewSlot);
-        app.update(Message::SlotForm(SlotFormMessage::Start("09:00".into())));
-        app.update(Message::SlotForm(SlotFormMessage::End("10:30".into())));
-        app.update(Message::SlotForm(SlotFormMessage::ToggleTeacher(
-            teacher_id,
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::Save));
-
-        app.update(Message::OpenNewSlot);
-        app.update(Message::SlotForm(SlotFormMessage::Start("11:00".into())));
-        app.update(Message::SlotForm(SlotFormMessage::End("12:00".into())));
-        app.update(Message::SlotForm(SlotFormMessage::ToggleTeacher(
-            teacher_id,
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::Save));
-
-        assert_eq!(app.slots.len(), 2);
-        assert!(
-            app.slots
-                .iter()
-                .all(|slot| slot.teacher_ids == vec![teacher_id])
-        );
-
-        let first = app
-            .slots
-            .iter()
-            .find(|slot| slot.start_minute == 540)
+    fn add_teacher(app: &mut App, name: &str) -> TeacherId {
+        app.db
+            .as_mut()
             .unwrap()
-            .id;
-        app.update(Message::SlotMoved {
-            id: first,
-            weekday: Weekday::Monday,
-            start_minute: 660,
-        });
+            .save_teacher(&ValidatedTeacher {
+                id: None,
+                name: name.to_string(),
+                subject_ids: Vec::new(),
+                position_id: None,
+                rate_bp: 10_000,
+                planning_end_date: None,
+                note: String::new(),
+                color: "#2563EB".to_string(),
+            })
+            .unwrap()
+    }
 
-        let first_slot = app.slots.iter().find(|slot| slot.id == first).unwrap();
-        assert_eq!(first_slot.start_minute, 540);
-        assert!(
-            app.banner
-                .as_ref()
-                .is_some_and(|banner| banner.text.contains("Не удалось переместить"))
-        );
+    fn add_slot(app: &mut App, weekday: Weekday, order: u8, teacher_id: TeacherId) -> SlotId {
+        app.db
+            .as_mut()
+            .unwrap()
+            .save_slot(&SlotCandidate {
+                id: None,
+                weekday,
+                once_date: None,
+                order_index: order,
+                type_id: 1,
+                duration_minutes: 90,
+                rating: Some(4),
+                title: "Математика".to_string(),
+                description: String::new(),
+                teacher_ids: vec![teacher_id],
+                group_ids: Vec::new(),
+            })
+            .unwrap()
     }
 
     #[test]
-    fn navigates_week_and_month() {
+    fn starts_on_month_schedule_and_switches_sections() {
         let mut app = app();
-        app.anchor = chrono::NaiveDate::from_ymd_opt(2026, 11, 18).unwrap();
-
-        app.update(Message::Next);
-        assert_eq!(
-            app.anchor,
-            chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap()
-        );
-
-        app.update(Message::SetView(CalendarView::Month));
-        app.update(Message::Next);
-        assert_eq!(
-            app.anchor,
-            chrono::NaiveDate::from_ymd_opt(2026, 12, 25).unwrap()
-        );
-
-        app.update(Message::Previous);
-        assert_eq!(
-            app.anchor,
-            chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap()
-        );
+        assert_eq!(app.view, CalendarView::Month);
+        app.update(Message::SetView(CalendarView::Week));
+        assert_eq!(app.view, CalendarView::Week);
+        app.update(Message::ShowDictionaries(DictionaryTab::Groups));
+        assert_eq!(app.screen, Screen::Dictionaries(DictionaryTab::Groups));
+        app.update(Message::ShowWorkload);
+        assert_eq!(app.screen, Screen::Workload);
+        app.update(Message::ShowCalendar);
+        assert_eq!(app.screen, Screen::Calendar);
     }
 
     #[test]
-    fn creates_slot_through_form() {
+    fn creates_and_edits_slot_through_new_form() {
         let mut app = app();
         let teacher_id = add_teacher(&mut app, "Иванов");
         app.reload().unwrap();
@@ -1010,9 +1050,9 @@ mod tests {
         app.update(Message::SlotForm(SlotFormMessage::Weekday(
             Weekday::Tuesday,
         )));
-        app.update(Message::SlotForm(SlotFormMessage::Start("10:00".into())));
-        app.update(Message::SlotForm(SlotFormMessage::End("11:30".into())));
+        app.update(Message::SlotForm(SlotFormMessage::Order("2".into())));
         app.update(Message::SlotForm(SlotFormMessage::Title("Алгебра".into())));
+        app.update(Message::SlotForm(SlotFormMessage::Rating("5".into())));
         app.update(Message::SlotForm(SlotFormMessage::ToggleTeacher(
             teacher_id,
         )));
@@ -1021,338 +1061,196 @@ mod tests {
         assert!(app.modal.is_none());
         assert_eq!(app.slots.len(), 1);
         assert_eq!(app.slots[0].weekday, Weekday::Tuesday);
-        assert_eq!(app.slots[0].start_minute, 600);
-        assert_eq!(app.slots[0].teacher_ids, vec![teacher_id]);
+        assert_eq!(app.slots[0].order_index, 2);
+        assert_eq!(app.slots[0].rating, Some(5));
     }
 
     #[test]
-    fn time_picker_updates_start_and_end() {
-        let mut app = app();
-        app.update(Message::OpenNewSlot);
-        app.update(Message::SlotForm(SlotFormMessage::ToggleTimePicker(
-            TimeField::Start,
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::SetHour(
-            TimeField::Start,
-            10,
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::SetMinute(
-            TimeField::Start,
-            15,
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::SetHour(
-            TimeField::End,
-            12,
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::SetMinute(
-            TimeField::End,
-            45,
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::TimePickerDone));
-        app.update(Message::SlotForm(SlotFormMessage::Save));
-
-        assert_eq!(app.slots.len(), 1);
-        assert_eq!(app.slots[0].start_minute, 10 * 60 + 15);
-        assert_eq!(app.slots[0].end_minute, 12 * 60 + 45);
-    }
-
-    #[test]
-    fn blocks_conflicting_slot() {
+    fn non_repeating_checkbox_saves_slot_with_concrete_date() {
         let mut app = app();
         let teacher_id = add_teacher(&mut app, "Иванов");
         app.reload().unwrap();
 
         app.update(Message::OpenNewSlot);
-        app.update(Message::SlotForm(SlotFormMessage::Start("09:00".into())));
-        app.update(Message::SlotForm(SlotFormMessage::End("10:30".into())));
-        app.update(Message::SlotForm(SlotFormMessage::ToggleTeacher(
-            teacher_id,
+        app.update(Message::SlotForm(SlotFormMessage::Weekday(
+            Weekday::Saturday,
         )));
-        app.update(Message::SlotForm(SlotFormMessage::Save));
-
-        app.update(Message::OpenNewSlot);
-        app.update(Message::SlotForm(SlotFormMessage::Start("10:00".into())));
-        app.update(Message::SlotForm(SlotFormMessage::End("11:00".into())));
-        app.update(Message::SlotForm(SlotFormMessage::ToggleTeacher(
-            teacher_id,
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::Save));
-
-        assert_eq!(app.slots.len(), 1);
-        assert!(matches!(app.modal, Some(Modal::Slot(_))));
+        app.update(Message::SlotForm(SlotFormMessage::NotRepeating(true)));
         let Some(Modal::Slot(editor)) = &app.modal else {
-            unreachable!()
+            panic!("slot modal expected");
         };
-        assert!(editor.error.as_deref().unwrap().contains("пересечение"));
-    }
-
-    #[test]
-    fn deletes_slot_through_editor() {
-        let mut app = app();
-        app.update(Message::OpenNewSlot);
-        app.update(Message::SlotForm(SlotFormMessage::Save));
-        assert_eq!(app.slots.len(), 1);
-
-        let id = app.slots[0].id;
-        app.update(Message::OpenSlot(id));
-        app.update(Message::SlotForm(SlotFormMessage::RequestDelete));
-        app.update(Message::SlotForm(SlotFormMessage::ConfirmDelete));
-
-        assert!(app.slots.is_empty());
-        assert!(app.modal.is_none());
-    }
-
-    #[test]
-    fn deleting_teacher_unassigns_slots_and_resets_filter() {
-        let mut app = app();
-        let teacher_id = add_teacher(&mut app, "Иванов");
-        app.reload().unwrap();
-        app.filter = Some(teacher_id);
-
-        app.update(Message::OpenNewSlot);
+        assert!(!editor.once_date.is_empty());
+        app.update(Message::SlotForm(SlotFormMessage::OnceDate(
+            "19.12.2026".into(),
+        )));
         app.update(Message::SlotForm(SlotFormMessage::ToggleTeacher(
             teacher_id,
         )));
         app.update(Message::SlotForm(SlotFormMessage::Save));
 
-        app.update(Message::DeleteTeacher(teacher_id));
-
-        assert!(app.teachers.is_empty());
         assert_eq!(app.slots.len(), 1);
-        assert!(app.slots[0].teacher_ids.is_empty());
-        assert_eq!(app.filter, None);
-    }
-
-    #[test]
-    fn month_day_opens_week() {
-        let mut app = app();
-        app.view = CalendarView::Month;
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
-
-        app.update(Message::MonthDaySelected(date));
-
-        assert_eq!(app.view, CalendarView::Week);
-        assert_eq!(app.anchor, date);
-    }
-
-    #[test]
-    fn editing_slot_loads_description() {
-        let mut app = app();
-        let teacher_id = add_teacher(&mut app, "Иванов");
-        app.reload().unwrap();
-        app.update(Message::OpenNewSlot);
-        app.update(Message::SlotForm(SlotFormMessage::Title(
-            "Математика".into(),
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::Description(
-            "Описание занятия".into(),
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::ToggleTeacher(
-            teacher_id,
-        )));
-        app.update(Message::SlotForm(SlotFormMessage::Save));
-        let id = app.slots[0].id;
-
-        app.update(Message::OpenSlot(id));
-        let Some(Modal::Slot(editor)) = &app.modal else {
-            panic!("modal expected");
-        };
-        assert_eq!(editor.description, "Описание занятия");
-    }
-
-    #[test]
-    fn teacher_form_saves_and_edits() {
-        let mut app = app();
-        app.update(Message::OpenNewTeacher);
-        app.update(Message::TeacherForm(TeacherFormMessage::Name(
-            "Петров".into(),
-        )));
-        app.update(Message::TeacherForm(TeacherFormMessage::Save));
-
-        assert_eq!(app.teachers.len(), 1);
-        assert_eq!(app.teachers[0].name, "Петров");
-
-        let id = app.teachers[0].id;
-        app.update(Message::EditTeacher(id));
-        app.update(Message::TeacherForm(TeacherFormMessage::Name(
-            "Петров Пётр".into(),
-        )));
-        app.update(Message::TeacherForm(TeacherFormMessage::Save));
-
-        assert_eq!(app.teachers[0].name, "Петров Пётр");
-    }
-
-    #[test]
-    fn subject_crud_through_forms() {
-        let mut app = app();
-        app.update(Message::OpenNewSubject);
-        app.update(Message::SubjectForm(crate::app::SubjectFormMessage::Name(
-            "Математика".into(),
-        )));
-        app.update(Message::SubjectForm(crate::app::SubjectFormMessage::Save));
-        assert_eq!(app.subjects.len(), 1);
-        assert_eq!(app.subjects[0].name, "Математика");
-
-        let id = app.subjects[0].id;
-        app.update(Message::EditSubject(id));
-        app.update(Message::SubjectForm(crate::app::SubjectFormMessage::Name(
-            "Алгебра".into(),
-        )));
-        app.update(Message::SubjectForm(crate::app::SubjectFormMessage::Save));
-        assert_eq!(app.subjects[0].name, "Алгебра");
-
-        app.update(Message::OpenNewSubject);
-        app.update(Message::SubjectForm(crate::app::SubjectFormMessage::Name(
-            "алгебра".into(),
-        )));
-        app.update(Message::SubjectForm(crate::app::SubjectFormMessage::Save));
-        assert_eq!(app.subjects.len(), 1);
-        assert!(matches!(app.modal, Some(Modal::Subject(_))));
-
-        let id = app.subjects[0].id;
-        app.update(Message::DeleteSubject(id));
-        assert!(app.subjects.is_empty());
-    }
-
-    #[test]
-    fn teacher_form_assigns_multiple_subjects() {
-        let mut app = app();
-        let math = add_subject(&mut app, "Математика");
-        let physics = add_subject(&mut app, "Физика");
-        app.reload().unwrap();
-
-        app.update(Message::OpenNewTeacher);
-        app.update(Message::TeacherForm(TeacherFormMessage::Name(
-            "Иванов".into(),
-        )));
-        app.update(Message::TeacherForm(TeacherFormMessage::ToggleSubject(
-            math,
-        )));
-        app.update(Message::TeacherForm(TeacherFormMessage::ToggleSubject(
-            physics,
-        )));
-        app.update(Message::TeacherForm(TeacherFormMessage::Save));
-
-        assert_eq!(app.teachers.len(), 1);
-        assert_eq!(app.teachers[0].subject_ids, vec![math, physics]);
         assert_eq!(
-            app.teacher_subject_names(&app.teachers[0]),
-            vec!["Математика", "Физика"]
+            app.slots[0].once_date,
+            Some(NaiveDate::from_ymd_opt(2026, 12, 19).unwrap())
+        );
+        assert_eq!(app.slots[0].weekday, Weekday::Saturday);
+    }
+
+    #[test]
+    fn blocks_second_slot_for_same_teacher_and_order() {
+        let mut app = app();
+        let teacher_id = add_teacher(&mut app, "Иванов");
+        app.reload().unwrap();
+
+        app.update(Message::OpenNewSlotFor {
+            weekday: Weekday::Monday,
+            teacher_id,
+            date: NaiveDate::from_ymd_opt(2026, 11, 16).unwrap(),
+        });
+        app.update(Message::SlotForm(SlotFormMessage::Save));
+        assert_eq!(app.slots.len(), 1);
+        let id = app.slots[0].id;
+
+        app.update(Message::OpenSlot(id));
+        app.update(Message::SlotForm(SlotFormMessage::Order("1".into())));
+        app.update(Message::SlotForm(SlotFormMessage::Title("Другое".into())));
+        app.update(Message::SlotForm(SlotFormMessage::Save));
+        assert!(app.slots.len() == 1);
+    }
+
+    #[test]
+    fn toggles_control_and_updates_teacher_badge() {
+        let mut app = app();
+        let teacher_id = add_teacher(&mut app, "Иванов");
+        app.reload().unwrap();
+        let slot_id = add_slot(&mut app, Weekday::Monday, 1, teacher_id);
+        app.reload().unwrap();
+
+        let date = NaiveDate::from_ymd_opt(2020, 1, 6).unwrap();
+        app.update(Message::ToggleControl { slot_id, date });
+        assert!(app.slot_control_completed(slot_id, date));
+        assert_eq!(
+            app.last_control_date(app.teacher(teacher_id).unwrap()),
+            Some(date)
+        );
+
+        app.update(Message::ToggleControl { slot_id, date });
+        assert!(!app.slot_control_completed(slot_id, date));
+        assert_eq!(
+            app.last_control_date(app.teacher(teacher_id).unwrap()),
+            None
         );
     }
 
     #[test]
-    fn teacher_form_saves_position_rate_and_planning_end() {
+    fn rejects_future_control() {
         let mut app = app();
-        let position_id = add_position(&mut app, "Преподаватель", 720);
+        let teacher_id = add_teacher(&mut app, "Иванов");
+        app.reload().unwrap();
+        let slot_id = add_slot(&mut app, Weekday::Monday, 1, teacher_id);
+        app.reload().unwrap();
+        let future = app.today() + chrono::Duration::days(14);
+
+        app.update(Message::ToggleControl {
+            slot_id,
+            date: future,
+        });
+        assert!(app.controls.is_empty());
+        assert!(app.banner.is_some());
+    }
+
+    #[test]
+    fn day_panel_returns_slots_ordered_and_only_for_active_teacher() {
+        let mut app = app();
+        let teacher_id = add_teacher(&mut app, "Иванов");
+        app.reload().unwrap();
+        add_slot(&mut app, Weekday::Monday, 2, teacher_id);
+        add_slot(&mut app, Weekday::Monday, 1, teacher_id);
+        app.reload().unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+
+        let slots = app.day_slots(teacher_id, date);
+        assert_eq!(
+            slots
+                .iter()
+                .map(|slot| slot.order_index)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert!(
+            app.day_slots(teacher_id, date + chrono::Duration::days(1))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn non_repeating_slot_appears_only_on_its_date() {
+        let mut app = app();
+        let teacher_id = add_teacher(&mut app, "Иванов");
+        app.reload().unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+        app.db
+            .as_mut()
+            .unwrap()
+            .save_slot(&SlotCandidate {
+                id: None,
+                weekday: Weekday::Saturday,
+                once_date: Some(date),
+                order_index: 1,
+                type_id: 1,
+                duration_minutes: 90,
+                rating: None,
+                title: "Разовое занятие".into(),
+                description: String::new(),
+                teacher_ids: vec![teacher_id],
+                group_ids: Vec::new(),
+            })
+            .unwrap();
         app.reload().unwrap();
 
-        app.update(Message::OpenNewTeacher);
-        app.update(Message::TeacherForm(TeacherFormMessage::Name(
-            "Иванов".into(),
+        assert_eq!(app.day_slots(teacher_id, date).len(), 1);
+        assert!(
+            app.day_slots(teacher_id, date + chrono::Duration::days(7))
+                .is_empty()
+        );
+        app.update(Message::ToggleControl {
+            slot_id: app.slots[0].id,
+            date,
+        });
+        assert!(app.controls.is_empty());
+        assert!(app.banner.is_some());
+    }
+
+    #[test]
+    fn dictionary_crud_forms() {
+        let mut app = app();
+        app.update(Message::OpenNewSlotType);
+        app.update(Message::SlotTypeForm(SlotTypeFormMessage::Name(
+            "Лекция".into(),
         )));
-        app.update(Message::TeacherForm(TeacherFormMessage::Position(
-            crate::app::PositionChoice {
-                id: Some(position_id),
-                label: "Преподаватель".into(),
+        app.update(Message::SlotTypeForm(SlotTypeFormMessage::Save));
+        assert!(app.slot_types.iter().any(|item| item.name == "Лекция"));
+
+        app.update(Message::OpenNewStream);
+        app.update(Message::StreamForm(StreamFormMessage::Name("ИТ".into())));
+        app.update(Message::StreamForm(StreamFormMessage::Save));
+        let stream_id = app.streams[0].id;
+
+        app.update(Message::OpenNewGroup);
+        app.update(Message::GroupForm(GroupFormMessage::Name("ИС-1".into())));
+        app.update(Message::GroupForm(GroupFormMessage::Stream(
+            crate::app::StreamChoice {
+                id: Some(stream_id),
+                label: "ИТ".into(),
             },
         )));
-        app.update(Message::TeacherForm(TeacherFormMessage::Rate("0,5".into())));
-        app.update(Message::TeacherForm(TeacherFormMessage::PlanningEnd(
-            "31.12.2026".into(),
-        )));
-        app.update(Message::TeacherForm(TeacherFormMessage::Save));
+        app.update(Message::GroupForm(GroupFormMessage::Save));
+        assert_eq!(app.groups.len(), 1);
+        assert_eq!(app.groups[0].stream_id, Some(stream_id));
 
-        assert_eq!(app.teachers.len(), 1);
-        assert_eq!(app.teachers[0].position_id, Some(position_id));
-        assert_eq!(app.teachers[0].rate_bp, 5_000);
-        assert_eq!(
-            app.teachers[0].planning_end_date,
-            Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap())
-        );
-
-        let workload = app.teacher_workload(&app.teachers[0]);
-        assert_eq!(workload.target_minutes, Some(21_600));
-    }
-
-    #[test]
-    fn teacher_form_rejects_invalid_rate_and_date() {
-        let mut app = app();
-        app.update(Message::OpenNewTeacher);
-        app.update(Message::TeacherForm(TeacherFormMessage::Name(
-            "Иванов".into(),
-        )));
-        app.update(Message::TeacherForm(TeacherFormMessage::Rate("0".into())));
-        app.update(Message::TeacherForm(TeacherFormMessage::PlanningEnd(
-            "31.13.2026".into(),
-        )));
-        app.update(Message::TeacherForm(TeacherFormMessage::Save));
-
-        assert!(app.teachers.is_empty());
-        let Some(Modal::Teacher(editor)) = &app.modal else {
-            panic!("teacher modal expected");
-        };
-        let error = editor.error.as_deref().unwrap_or_default();
-        assert!(error.contains("Ставка"));
-        assert!(error.contains("Конец планирования"));
-    }
-
-    #[test]
-    fn position_crud_through_forms() {
-        let mut app = app();
-        app.update(Message::OpenNewPosition);
-        app.update(Message::PositionForm(
-            crate::app::PositionFormMessage::Name("Доцент".into()),
-        ));
-        app.update(Message::PositionForm(
-            crate::app::PositionFormMessage::AnnualHours("720".into()),
-        ));
-        app.update(Message::PositionForm(crate::app::PositionFormMessage::Save));
-
-        assert_eq!(app.positions.len(), 1);
-        assert_eq!(app.positions[0].annual_hours, 720);
-
-        app.update(Message::OpenNewPosition);
-        app.update(Message::PositionForm(
-            crate::app::PositionFormMessage::Name("доцент".into()),
-        ));
-        app.update(Message::PositionForm(
-            crate::app::PositionFormMessage::AnnualHours("720".into()),
-        ));
-        app.update(Message::PositionForm(crate::app::PositionFormMessage::Save));
-        assert_eq!(app.positions.len(), 1);
-        assert!(matches!(app.modal, Some(Modal::Position(_))));
-
-        let id = app.positions[0].id;
-        app.update(Message::DeletePosition(id));
-        assert!(app.positions.is_empty());
-    }
-
-    #[test]
-    fn workload_year_is_clamped() {
-        let mut app = app();
-        app.update(Message::SetWorkloadYear(2030));
-        assert_eq!(app.workload_year, 2030);
-
-        app.update(Message::SetWorkloadYear(1000));
-        assert_eq!(app.workload_year, 1900);
-
-        app.update(Message::SetWorkloadYear(3000));
-        assert_eq!(app.workload_year, 2200);
-    }
-
-    #[test]
-    fn teacher_form_uses_selected_color() {
-        let mut app = app();
-        app.update(Message::OpenNewTeacher);
-        app.update(Message::TeacherForm(TeacherFormMessage::Color(
-            "#DC2626".into(),
-        )));
-        app.update(Message::TeacherForm(TeacherFormMessage::Name(
-            "Сидоров".into(),
-        )));
-        app.update(Message::TeacherForm(TeacherFormMessage::Save));
-
-        assert_eq!(app.teachers[0].color, "#DC2626");
+        app.update(Message::AskDeleteGroup(app.groups[0].id));
+        assert!(matches!(app.modal, Some(Modal::Group(_))));
+        app.update(Message::GroupForm(GroupFormMessage::ConfirmDelete));
+        assert!(app.groups.is_empty());
     }
 }

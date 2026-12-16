@@ -130,6 +130,7 @@ fn teacher_row<'a>(app: &'a App, teacher: &'a Teacher) -> Element<'a, Message> {
             ]
             .spacing(2)
             .width(Fill),
+            control_badge(app, teacher),
             container(
                 text(format!("{slot_count} {}", word_slots(slot_count)))
                     .size(11)
@@ -201,5 +202,41 @@ fn word_slots(count: usize) -> &'static str {
             2..=4 => "слота",
             _ => "слотов",
         }
+    }
+}
+
+fn control_badge<'a>(app: &'a App, teacher: &'a Teacher) -> Element<'a, Message> {
+    match app.last_control_date(teacher) {
+        Some(date) => container(
+            text(format!(
+                "Контроль: {}",
+                crate::domain::date::format_date_input(date)
+            ))
+            .size(11)
+            .color(theme::SUCCESS),
+        )
+        .padding([4, 8])
+        .style(|_theme| container::Style {
+            background: Some(theme::SUCCESS_SOFT.into()),
+            border: Border {
+                color: theme::SUCCESS_SOFT,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into(),
+        None => container(text("Требуется контроль").size(11).color(theme::WARNING))
+            .padding([4, 8])
+            .style(|_theme| container::Style {
+                background: Some(theme::WARNING_SOFT.into()),
+                border: Border {
+                    color: theme::WARNING_SOFT,
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                ..container::Style::default()
+            })
+            .into(),
     }
 }

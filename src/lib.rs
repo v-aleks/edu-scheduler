@@ -5,4 +5,4 @@ pub mod db;
 pub mod domain;
 pub mod ui;
 
-pub use domain::model::{Position, Slot, SlotKind, Teacher, Weekday};
+pub use domain::model::{Position, Slot, SlotType, Teacher, Weekday};

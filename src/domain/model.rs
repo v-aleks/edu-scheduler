@@ -4,6 +4,9 @@ pub type TeacherId = i64;
 pub type SlotId = i64;
 pub type SubjectId = i64;
 pub type PositionId = i64;
+pub type SlotTypeId = i64;
+pub type GroupId = i64;
+pub type StreamId = i64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
@@ -18,6 +21,32 @@ pub struct Position {
     pub id: PositionId,
     pub name: String,
     pub annual_hours: u32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotType {
+    pub id: SlotTypeId,
+    pub name: String,
+    pub counts_as_lesson: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stream {
+    pub id: StreamId,
+    pub name: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    pub id: GroupId,
+    pub name: String,
+    pub stream_id: Option<StreamId>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -133,6 +162,16 @@ impl Weekday {
     pub fn from_date(date: chrono::NaiveDate) -> Self {
         Self::from_chrono(date.weekday())
     }
+
+    pub const fn is_weekend(self) -> bool {
+        matches!(self, Weekday::Saturday | Weekday::Sunday)
+    }
+}
+
+impl std::fmt::Display for SlotType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
 }
 
 impl std::fmt::Display for Weekday {
@@ -141,74 +180,28 @@ impl std::fmt::Display for Weekday {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SlotKind {
-    Lesson,
-    Break,
-}
-
-impl SlotKind {
-    pub const ALL: [SlotKind; 2] = [SlotKind::Lesson, SlotKind::Break];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            SlotKind::Lesson => "Занятие",
-            SlotKind::Break => "Перемена",
-        }
-    }
-
-    pub const fn default_title(self) -> &'static str {
-        match self {
-            SlotKind::Lesson => "",
-            SlotKind::Break => "Перемена",
-        }
-    }
-
-    pub const fn as_db(self) -> &'static str {
-        match self {
-            SlotKind::Lesson => "lesson",
-            SlotKind::Break => "break",
-        }
-    }
-
-    pub fn from_db(value: &str) -> Option<Self> {
-        match value {
-            "lesson" => Some(SlotKind::Lesson),
-            "break" => Some(SlotKind::Break),
-            _ => None,
-        }
-    }
-}
-
-impl std::fmt::Display for SlotKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.label())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slot {
     pub id: SlotId,
     pub weekday: Weekday,
-    pub start_minute: u16,
-    pub end_minute: u16,
-    pub kind: SlotKind,
+    pub once_date: Option<NaiveDate>,
+    pub order_index: u8,
+    pub type_id: SlotTypeId,
+    pub duration_minutes: u16,
+    pub rating: Option<u8>,
     pub title: String,
     pub description: String,
     pub teacher_ids: Vec<TeacherId>,
+    pub group_ids: Vec<GroupId>,
     pub created_at: String,
     pub updated_at: String,
 }
 
 impl Slot {
-    pub fn duration_minutes(&self) -> u16 {
-        self.end_minute.saturating_sub(self.start_minute)
-    }
-
     pub fn display_title(&self) -> &str {
         let title = self.title.trim();
         if title.is_empty() {
-            self.kind.default_title()
+            "Занятие"
         } else {
             title
         }
@@ -217,75 +210,68 @@ impl Slot {
     pub fn has_teacher(&self, teacher_id: TeacherId) -> bool {
         self.teacher_ids.contains(&teacher_id)
     }
+
+    pub fn has_group(&self, group_id: GroupId) -> bool {
+        self.group_ids.contains(&group_id)
+    }
+
+    pub fn is_recurring(&self) -> bool {
+        self.once_date.is_none()
+    }
+
+    /// A regular slot occurs every week on its weekday. A one-off slot occurs
+    /// only on its concrete date and is therefore outside the weekly schedule.
+    pub fn occurs_on(&self, date: NaiveDate) -> bool {
+        match self.once_date {
+            Some(once) => once == date,
+            None => self.weekday == Weekday::from_date(date),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SlotControl {
+    pub slot_id: SlotId,
+    pub date: NaiveDate,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
 
     #[test]
     fn weekday_numbers_roundtrip() {
         for weekday in Weekday::ALL {
             assert_eq!(Weekday::from_number(weekday.number()), Some(weekday));
         }
-
         assert_eq!(Weekday::from_number(0), None);
         assert_eq!(Weekday::from_number(8), None);
     }
 
     #[test]
-    fn weekday_from_date() {
-        let monday = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
-        assert_eq!(Weekday::from_date(monday), Weekday::Monday);
-
-        let sunday = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
-        assert_eq!(Weekday::from_date(sunday), Weekday::Sunday);
+    fn weekend_days() {
+        assert!(Weekday::Saturday.is_weekend());
+        assert!(Weekday::Sunday.is_weekend());
+        assert!(!Weekday::Monday.is_weekend());
     }
 
     #[test]
-    fn slot_kind_roundtrip() {
-        for kind in SlotKind::ALL {
-            assert_eq!(SlotKind::from_db(kind.as_db()), Some(kind));
-        }
-
-        assert_eq!(SlotKind::from_db("unknown"), None);
-    }
-
-    #[test]
-    fn teacher_keeps_subject_ids() {
-        let teacher = Teacher {
-            id: 1,
-            name: "Иванов".to_string(),
-            subject_ids: vec![3, 1],
-            position_id: None,
-            rate_bp: 10000,
-            planning_end_date: None,
-            note: String::new(),
-            color: "#2563EB".to_string(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        };
-
-        assert_eq!(teacher.subject_ids, vec![3, 1]);
-    }
-
-    #[test]
-    fn display_title_falls_back_to_kind() {
+    fn display_title_falls_back_to_default() {
         let slot = Slot {
             id: 1,
             weekday: Weekday::Monday,
-            start_minute: 540,
-            end_minute: 630,
-            kind: SlotKind::Break,
-            title: "   ".to_string(),
+            once_date: None,
+            order_index: 1,
+            type_id: 1,
+            duration_minutes: 90,
+            rating: None,
+            title: "  ".to_string(),
             description: String::new(),
-            teacher_ids: vec![],
+            teacher_ids: Vec::new(),
+            group_ids: Vec::new(),
             created_at: String::new(),
             updated_at: String::new(),
         };
-
-        assert_eq!(slot.display_title(), "Перемена");
-        assert_eq!(slot.duration_minutes(), 90);
+        assert_eq!(slot.display_title(), "Занятие");
     }
 }

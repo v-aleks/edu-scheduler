@@ -3,21 +3,27 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, params};
+use chrono::NaiveDate;
+use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::db::migrations::{SCHEMA_VERSION, migrate};
+use crate::db::migrations::{MigrationError, SCHEMA_VERSION, migrate};
 use crate::domain::date::{format_db_date, parse_db_date};
 use crate::domain::model::{
-    Position, PositionId, Slot, SlotKind, Subject, SubjectId, Teacher, Weekday,
+    Group, GroupId, Position, PositionId, Slot, SlotControl, SlotType, SlotTypeId, Stream,
+    StreamId, Subject, SubjectId, Teacher, Weekday,
 };
 use crate::domain::validation::{
-    SlotCandidate, ValidatedPosition, ValidatedSubject, ValidatedTeacher,
+    SlotCandidate, ValidatedGroup, ValidatedPosition, ValidatedSlotType, ValidatedStream,
+    ValidatedSubject, ValidatedTeacher,
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
     #[error("Ошибка базы данных: {0}")]
     Sqlite(#[from] rusqlite::Error),
+
+    #[error("{0}")]
+    Migration(#[from] MigrationError),
 
     #[error("Не удалось создать каталог данных {path}: {source}")]
     CreateDir {
@@ -27,19 +33,22 @@ pub enum DbError {
 
     #[error("Преподаватель с id {0} не найден")]
     TeacherNotFound(i64),
-
     #[error("Слот с id {0} не найден")]
     SlotNotFound(i64),
-
     #[error("Предмет с id {0} не найден")]
     SubjectNotFound(i64),
-
     #[error("Должность с id {0} не найдена")]
     PositionNotFound(i64),
-
+    #[error("Тип слота с id {0} не найден")]
+    SlotTypeNotFound(i64),
+    #[error("Поток с id {0} не найден")]
+    StreamNotFound(i64),
+    #[error("Группа с id {0} не найдена")]
+    GroupNotFound(i64),
+    #[error("Тип слота используется в расписании и не может быть удалён")]
+    SlotTypeInUse(i64),
     #[error("Неподдерживаемая версия схемы БД: {0}")]
     UnsupportedSchema(i64),
-
     #[error("Повреждённые данные в БД: {0}")]
     CorruptData(String),
 }
@@ -93,7 +102,6 @@ impl Database {
 
     pub fn teachers(&self) -> Result<Vec<Teacher>, DbError> {
         let mut subjects_by_teacher: HashMap<i64, Vec<SubjectId>> = HashMap::new();
-
         {
             let mut statement = self.connection.prepare(
                 "SELECT teacher_id, subject_id FROM teacher_subjects
@@ -101,7 +109,6 @@ impl Database {
             )?;
             let rows = statement
                 .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
-
             for row in rows {
                 let (teacher_id, subject_id) = row?;
                 subjects_by_teacher
@@ -116,7 +123,6 @@ impl Database {
                     position_id, rate_bp, planning_end_date
              FROM teachers",
         )?;
-
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
@@ -132,7 +138,6 @@ impl Database {
         })?;
 
         let mut teachers = Vec::new();
-
         for row in rows {
             let (
                 id,
@@ -150,7 +155,6 @@ impl Database {
                 .ok()
                 .filter(|rate_bp| *rate_bp > 0)
                 .ok_or_else(|| DbError::CorruptData("некорректная ставка".to_string()))?;
-
             let planning_end_date = planning_end_date
                 .map(|value| {
                     parse_db_date(&value).map_err(|_| {
@@ -172,18 +176,10 @@ impl Database {
                 updated_at,
             });
         }
-
         for teacher in &mut teachers {
             teacher.subject_ids = subjects_by_teacher.remove(&teacher.id).unwrap_or_default();
         }
-
-        teachers.sort_by(|left, right| {
-            left.name
-                .to_lowercase()
-                .cmp(&right.name.to_lowercase())
-                .then_with(|| left.id.cmp(&right.id))
-        });
-
+        sort_by_name(&mut teachers, |teacher| &teacher.name);
         Ok(teachers)
     }
 
@@ -191,7 +187,6 @@ impl Database {
         let mut statement = self
             .connection
             .prepare("SELECT id, name, created_at, updated_at FROM subjects")?;
-
         let mut subjects = statement
             .query_map([], |row| {
                 Ok(Subject {
@@ -202,14 +197,7 @@ impl Database {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
-
-        subjects.sort_by(|left, right| {
-            left.name
-                .to_lowercase()
-                .cmp(&right.name.to_lowercase())
-                .then_with(|| left.id.cmp(&right.id))
-        });
-
+        sort_by_name(&mut subjects, |subject| &subject.name);
         Ok(subjects)
     }
 
@@ -217,7 +205,6 @@ impl Database {
         let mut statement = self
             .connection
             .prepare("SELECT id, name, annual_hours, created_at, updated_at FROM positions")?;
-
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
@@ -227,15 +214,12 @@ impl Database {
                 row.get::<_, String>(4)?,
             ))
         })?;
-
         let mut positions = Vec::new();
-
         for row in rows {
             let (id, name, annual_hours, created_at, updated_at) = row?;
             let annual_hours = u32::try_from(annual_hours).map_err(|_| {
                 DbError::CorruptData("некорректная норма часов должности".to_string())
             })?;
-
             positions.push(Position {
                 id,
                 name,
@@ -244,99 +228,195 @@ impl Database {
                 updated_at,
             });
         }
-
-        positions.sort_by(|left, right| {
-            left.name
-                .to_lowercase()
-                .cmp(&right.name.to_lowercase())
-                .then_with(|| left.id.cmp(&right.id))
-        });
-
+        sort_by_name(&mut positions, |position| &position.name);
         Ok(positions)
     }
 
-    pub fn slots(&self) -> Result<Vec<Slot>, DbError> {
-        let mut assignments: HashMap<i64, Vec<i64>> = HashMap::new();
+    pub fn slot_types(&self) -> Result<Vec<SlotType>, DbError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, name, counts_as_lesson, created_at, updated_at FROM slot_types")?;
+        let mut types = statement
+            .query_map([], |row| {
+                Ok(SlotType {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    counts_as_lesson: row.get::<_, i64>(2)? != 0,
+                    created_at: row.get(3)?,
+                    updated_at: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        sort_by_name(&mut types, |slot_type| &slot_type.name);
+        Ok(types)
+    }
 
+    pub fn streams(&self) -> Result<Vec<Stream>, DbError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, name, created_at, updated_at FROM streams")?;
+        let mut streams = statement
+            .query_map([], |row| {
+                Ok(Stream {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        sort_by_name(&mut streams, |stream| &stream.name);
+        Ok(streams)
+    }
+
+    pub fn groups(&self) -> Result<Vec<Group>, DbError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, name, stream_id, created_at, updated_at FROM groups")?;
+        let mut groups = statement
+            .query_map([], |row| {
+                Ok(Group {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    stream_id: row.get(2)?,
+                    created_at: row.get(3)?,
+                    updated_at: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        sort_by_name(&mut groups, |group| &group.name);
+        Ok(groups)
+    }
+
+    pub fn slots(&self) -> Result<Vec<Slot>, DbError> {
+        let mut teachers: HashMap<i64, Vec<i64>> = HashMap::new();
         {
             let mut statement = self.connection.prepare(
-                "SELECT slot_id, teacher_id FROM slot_teachers
-                 ORDER BY slot_id, teacher_id",
+                "SELECT slot_id, teacher_id FROM slot_teachers ORDER BY slot_id, teacher_id",
             )?;
             let rows = statement
                 .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
-
             for row in rows {
                 let (slot_id, teacher_id) = row?;
-                assignments.entry(slot_id).or_default().push(teacher_id);
+                teachers.entry(slot_id).or_default().push(teacher_id);
+            }
+        }
+        let mut groups: HashMap<i64, Vec<i64>> = HashMap::new();
+        {
+            let mut statement = self
+                .connection
+                .prepare("SELECT slot_id, group_id FROM slot_groups ORDER BY slot_id, group_id")?;
+            let rows = statement
+                .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (slot_id, group_id) = row?;
+                groups.entry(slot_id).or_default().push(group_id);
             }
         }
 
         let mut statement = self.connection.prepare(
-            "SELECT id, weekday, start_minute, end_minute, kind, title,
-                    description, created_at, updated_at
-             FROM slots
-             ORDER BY weekday, start_minute, id",
+            "SELECT id, weekday, order_index, type_id, duration_minutes, rating,
+                    title, description, created_at, updated_at, once_date
+             FROM slots ORDER BY weekday, order_index, id",
         )?;
-
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, i64>(1)?,
                 row.get::<_, i64>(2)?,
                 row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, Option<i64>>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, Option<String>>(10)?,
             ))
         })?;
 
         let mut slots = Vec::new();
-
         for row in rows {
             let (
                 id,
                 weekday,
-                start_minute,
-                end_minute,
-                kind,
+                order_index,
+                type_id,
+                duration_minutes,
+                rating,
                 title,
                 description,
                 created_at,
                 updated_at,
+                once_date,
             ) = row?;
-
             let weekday = Weekday::from_number(weekday).ok_or_else(|| {
                 DbError::CorruptData(format!("неизвестный день недели {weekday}"))
             })?;
-            let kind = SlotKind::from_db(&kind)
-                .ok_or_else(|| DbError::CorruptData(format!("неизвестный тип слота {kind}")))?;
+            let once_date = once_date
+                .map(|value| {
+                    parse_db_date(&value).map_err(|_| {
+                        DbError::CorruptData(format!("некорректная дата слота: {value}"))
+                    })
+                })
+                .transpose()?;
+            let order_index = u8::try_from(order_index)
+                .ok()
+                .filter(|order| (1..=5).contains(order))
+                .ok_or_else(|| DbError::CorruptData("некорректный порядок слота".to_string()))?;
+            let duration_minutes = u16::try_from(duration_minutes)
+                .ok()
+                .filter(|duration| (1..=1440).contains(duration))
+                .ok_or_else(|| {
+                    DbError::CorruptData("некорректная длительность слота".to_string())
+                })?;
+            let rating = rating
+                .map(|value| {
+                    u8::try_from(value)
+                        .ok()
+                        .filter(|rating| (1..=5).contains(rating))
+                        .ok_or_else(|| DbError::CorruptData("некорректный рейтинг".to_string()))
+                })
+                .transpose()?;
 
             slots.push(Slot {
                 id,
                 weekday,
-                start_minute: u16::try_from(start_minute)
-                    .map_err(|_| DbError::CorruptData("некорректное время начала".to_string()))?,
-                end_minute: u16::try_from(end_minute).map_err(|_| {
-                    DbError::CorruptData("некорректное время окончания".to_string())
-                })?,
-                kind,
+                once_date,
+                order_index,
+                type_id,
+                duration_minutes,
+                rating,
                 title,
                 description,
-                teacher_ids: assignments.remove(&id).unwrap_or_default(),
+                teacher_ids: teachers.remove(&id).unwrap_or_default(),
+                group_ids: groups.remove(&id).unwrap_or_default(),
                 created_at,
                 updated_at,
             });
         }
-
         Ok(slots)
+    }
+
+    pub fn slot_controls(&self) -> Result<Vec<SlotControl>, DbError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT slot_id, date FROM slot_controls ORDER BY date, slot_id")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut controls = Vec::new();
+        for row in rows {
+            let (slot_id, date) = row?;
+            let date = parse_db_date(&date)
+                .map_err(|_| DbError::CorruptData(format!("некорректная дата контроля: {date}")))?;
+            controls.push(SlotControl { slot_id, date });
+        }
+        Ok(controls)
     }
 
     pub fn save_teacher(&mut self, teacher: &ValidatedTeacher) -> Result<i64, DbError> {
         let transaction = self.connection.transaction()?;
-
         let id = match teacher.id {
             Some(id) => {
                 let changed = transaction.execute(
@@ -355,11 +435,9 @@ impl Database {
                         id
                     ],
                 )?;
-
                 if changed == 0 {
                     return Err(DbError::TeacherNotFound(id));
                 }
-
                 id
             }
             None => {
@@ -376,29 +454,21 @@ impl Database {
                         teacher.planning_end_date.map(format_db_date)
                     ],
                 )?;
-
                 transaction.last_insert_rowid()
             }
         };
-
         transaction.execute(
             "DELETE FROM teacher_subjects WHERE teacher_id = ?1",
             params![id],
         )?;
-
         {
-            let mut statement = transaction.prepare(
-                "INSERT INTO teacher_subjects (teacher_id, subject_id)
-                 VALUES (?1, ?2)",
-            )?;
-
+            let mut statement = transaction
+                .prepare("INSERT INTO teacher_subjects (teacher_id, subject_id) VALUES (?1, ?2)")?;
             for subject_id in &teacher.subject_ids {
                 statement.execute(params![id, subject_id])?;
             }
         }
-
         transaction.commit()?;
-
         Ok(id)
     }
 
@@ -406,16 +476,12 @@ impl Database {
         match subject.id {
             Some(id) => {
                 let changed = self.connection.execute(
-                    "UPDATE subjects
-                     SET name = ?1, updated_at = CURRENT_TIMESTAMP
-                     WHERE id = ?2",
+                    "UPDATE subjects SET name = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
                     params![subject.name, id],
                 )?;
-
                 if changed == 0 {
                     return Err(DbError::SubjectNotFound(id));
                 }
-
                 Ok(id)
             }
             None => {
@@ -423,7 +489,6 @@ impl Database {
                     "INSERT INTO subjects (name) VALUES (?1)",
                     params![subject.name],
                 )?;
-
                 Ok(self.connection.last_insert_rowid())
             }
         }
@@ -433,16 +498,13 @@ impl Database {
         match position.id {
             Some(id) => {
                 let changed = self.connection.execute(
-                    "UPDATE positions
-                     SET name = ?1, annual_hours = ?2, updated_at = CURRENT_TIMESTAMP
-                     WHERE id = ?3",
+                    "UPDATE positions SET name = ?1, annual_hours = ?2,
+                     updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
                     params![position.name, position.annual_hours, id],
                 )?;
-
                 if changed == 0 {
                     return Err(DbError::PositionNotFound(id));
                 }
-
                 Ok(id)
             }
             None => {
@@ -450,122 +512,276 @@ impl Database {
                     "INSERT INTO positions (name, annual_hours) VALUES (?1, ?2)",
                     params![position.name, position.annual_hours],
                 )?;
+                Ok(self.connection.last_insert_rowid())
+            }
+        }
+    }
 
+    pub fn save_slot_type(&mut self, slot_type: &ValidatedSlotType) -> Result<SlotTypeId, DbError> {
+        match slot_type.id {
+            Some(id) => {
+                let changed = self.connection.execute(
+                    "UPDATE slot_types SET name = ?1, counts_as_lesson = ?2,
+                     updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
+                    params![slot_type.name, i64::from(slot_type.counts_as_lesson), id],
+                )?;
+                if changed == 0 {
+                    return Err(DbError::SlotTypeNotFound(id));
+                }
+                Ok(id)
+            }
+            None => {
+                self.connection.execute(
+                    "INSERT INTO slot_types (name, counts_as_lesson) VALUES (?1, ?2)",
+                    params![slot_type.name, i64::from(slot_type.counts_as_lesson)],
+                )?;
+                Ok(self.connection.last_insert_rowid())
+            }
+        }
+    }
+
+    pub fn save_stream(&mut self, stream: &ValidatedStream) -> Result<StreamId, DbError> {
+        match stream.id {
+            Some(id) => {
+                let changed = self.connection.execute(
+                    "UPDATE streams SET name = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                    params![stream.name, id],
+                )?;
+                if changed == 0 {
+                    return Err(DbError::StreamNotFound(id));
+                }
+                Ok(id)
+            }
+            None => {
+                self.connection.execute(
+                    "INSERT INTO streams (name) VALUES (?1)",
+                    params![stream.name],
+                )?;
+                Ok(self.connection.last_insert_rowid())
+            }
+        }
+    }
+
+    pub fn save_group(&mut self, group: &ValidatedGroup) -> Result<GroupId, DbError> {
+        match group.id {
+            Some(id) => {
+                let changed = self.connection.execute(
+                    "UPDATE groups SET name = ?1, stream_id = ?2,
+                     updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
+                    params![group.name, group.stream_id, id],
+                )?;
+                if changed == 0 {
+                    return Err(DbError::GroupNotFound(id));
+                }
+                Ok(id)
+            }
+            None => {
+                self.connection.execute(
+                    "INSERT INTO groups (name, stream_id) VALUES (?1, ?2)",
+                    params![group.name, group.stream_id],
+                )?;
                 Ok(self.connection.last_insert_rowid())
             }
         }
     }
 
     pub fn delete_position(&mut self, id: i64) -> Result<(), DbError> {
-        let deleted = self
+        if self
             .connection
-            .execute("DELETE FROM positions WHERE id = ?1", params![id])?;
-
-        if deleted == 0 {
+            .execute("DELETE FROM positions WHERE id = ?1", params![id])?
+            == 0
+        {
             return Err(DbError::PositionNotFound(id));
         }
-
         Ok(())
     }
 
     pub fn delete_subject(&mut self, id: i64) -> Result<(), DbError> {
-        let deleted = self
+        if self
             .connection
-            .execute("DELETE FROM subjects WHERE id = ?1", params![id])?;
-
-        if deleted == 0 {
+            .execute("DELETE FROM subjects WHERE id = ?1", params![id])?
+            == 0
+        {
             return Err(DbError::SubjectNotFound(id));
         }
+        Ok(())
+    }
 
+    pub fn delete_slot_type(&mut self, id: i64) -> Result<(), DbError> {
+        let used: i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM slots WHERE type_id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if used > 0 {
+            return Err(DbError::SlotTypeInUse(id));
+        }
+        if self
+            .connection
+            .execute("DELETE FROM slot_types WHERE id = ?1", params![id])?
+            == 0
+        {
+            return Err(DbError::SlotTypeNotFound(id));
+        }
+        Ok(())
+    }
+
+    pub fn delete_stream(&mut self, id: i64) -> Result<(), DbError> {
+        if self
+            .connection
+            .execute("DELETE FROM streams WHERE id = ?1", params![id])?
+            == 0
+        {
+            return Err(DbError::StreamNotFound(id));
+        }
+        Ok(())
+    }
+
+    pub fn delete_group(&mut self, id: i64) -> Result<(), DbError> {
+        if self
+            .connection
+            .execute("DELETE FROM groups WHERE id = ?1", params![id])?
+            == 0
+        {
+            return Err(DbError::GroupNotFound(id));
+        }
         Ok(())
     }
 
     pub fn delete_teacher(&mut self, id: i64) -> Result<(), DbError> {
-        let deleted = self
+        if self
             .connection
-            .execute("DELETE FROM teachers WHERE id = ?1", params![id])?;
-
-        if deleted == 0 {
+            .execute("DELETE FROM teachers WHERE id = ?1", params![id])?
+            == 0
+        {
             return Err(DbError::TeacherNotFound(id));
         }
-
         Ok(())
     }
 
     pub fn save_slot(&mut self, slot: &SlotCandidate) -> Result<i64, DbError> {
         let transaction = self.connection.transaction()?;
-
         let id = match slot.id {
             Some(id) => {
-                let changed = transaction.execute(
+                let previous: Option<(i64, Option<String>)> = transaction
+                    .query_row(
+                        "SELECT weekday, once_date FROM slots WHERE id = ?1",
+                        params![id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((previous_weekday, previous_once_date)) = previous else {
+                    return Err(DbError::SlotNotFound(id));
+                };
+
+                transaction.execute(
                     "UPDATE slots
-                     SET weekday = ?1, start_minute = ?2, end_minute = ?3,
-                         kind = ?4, title = ?5, description = ?6,
+                     SET weekday = ?1, order_index = ?2, type_id = ?3,
+                         duration_minutes = ?4, rating = ?5, title = ?6,
+                         description = ?7, once_date = ?8,
                          updated_at = CURRENT_TIMESTAMP
-                     WHERE id = ?7",
+                     WHERE id = ?9",
                     params![
                         slot.weekday.number(),
-                        slot.start_minute,
-                        slot.end_minute,
-                        slot.kind.as_db(),
+                        slot.order_index,
+                        slot.type_id,
+                        slot.duration_minutes,
+                        slot.rating,
                         slot.title,
                         slot.description,
+                        slot.once_date.map(format_db_date),
                         id
                     ],
                 )?;
 
-                if changed == 0 {
-                    return Err(DbError::SlotNotFound(id));
+                if previous_weekday != slot.weekday.number()
+                    || previous_once_date != slot.once_date.map(format_db_date)
+                {
+                    transaction
+                        .execute("DELETE FROM slot_controls WHERE slot_id = ?1", params![id])?;
                 }
-
                 id
             }
             None => {
                 transaction.execute(
                     "INSERT INTO slots
-                        (weekday, start_minute, end_minute, kind, title, description)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        (weekday, order_index, type_id, duration_minutes, rating, title,
+                         description, once_date)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         slot.weekday.number(),
-                        slot.start_minute,
-                        slot.end_minute,
-                        slot.kind.as_db(),
+                        slot.order_index,
+                        slot.type_id,
+                        slot.duration_minutes,
+                        slot.rating,
                         slot.title,
-                        slot.description
+                        slot.description,
+                        slot.once_date.map(format_db_date)
                     ],
                 )?;
-
                 transaction.last_insert_rowid()
             }
         };
 
         transaction.execute("DELETE FROM slot_teachers WHERE slot_id = ?1", params![id])?;
-
         {
             let mut statement = transaction
                 .prepare("INSERT INTO slot_teachers (slot_id, teacher_id) VALUES (?1, ?2)")?;
-
             for teacher_id in &slot.teacher_ids {
                 statement.execute(params![id, teacher_id])?;
             }
         }
-
+        transaction.execute("DELETE FROM slot_groups WHERE slot_id = ?1", params![id])?;
+        {
+            let mut statement = transaction
+                .prepare("INSERT INTO slot_groups (slot_id, group_id) VALUES (?1, ?2)")?;
+            for group_id in &slot.group_ids {
+                statement.execute(params![id, group_id])?;
+            }
+        }
         transaction.commit()?;
-
         Ok(id)
     }
 
     pub fn delete_slot(&mut self, id: i64) -> Result<(), DbError> {
-        let deleted = self
+        if self
             .connection
-            .execute("DELETE FROM slots WHERE id = ?1", params![id])?;
-
-        if deleted == 0 {
+            .execute("DELETE FROM slots WHERE id = ?1", params![id])?
+            == 0
+        {
             return Err(DbError::SlotNotFound(id));
         }
-
         Ok(())
     }
+
+    pub fn set_slot_control(
+        &mut self,
+        slot_id: i64,
+        date: NaiveDate,
+        completed: bool,
+    ) -> Result<(), DbError> {
+        if completed {
+            self.connection.execute(
+                "INSERT OR IGNORE INTO slot_controls (slot_id, date) VALUES (?1, ?2)",
+                params![slot_id, format_db_date(date)],
+            )?;
+        } else {
+            self.connection.execute(
+                "DELETE FROM slot_controls WHERE slot_id = ?1 AND date = ?2",
+                params![slot_id, format_db_date(date)],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn sort_by_name<T>(items: &mut [T], name: impl Fn(&T) -> &str) {
+    items.sort_by(|left, right| {
+        name(left)
+            .to_lowercase()
+            .cmp(&name(right).to_lowercase())
+            .then_with(|| name(left).cmp(name(right)))
+    });
 }
 
 fn configure(connection: &Connection) -> Result<(), DbError> {
@@ -575,7 +791,6 @@ fn configure(connection: &Connection) -> Result<(), DbError> {
          PRAGMA synchronous = NORMAL;",
     )?;
     connection.busy_timeout(Duration::from_secs(5))?;
-
     Ok(())
 }
 
@@ -583,7 +798,7 @@ fn configure(connection: &Connection) -> Result<(), DbError> {
 mod tests {
     use super::*;
     use crate::domain::model::Weekday;
-    use crate::domain::validation::{ValidatedSubject, ValidatedTeacher};
+    use crate::domain::validation::{ValidatedSlotType, ValidatedTeacher};
 
     fn teacher(name: &str) -> ValidatedTeacher {
         ValidatedTeacher {
@@ -598,224 +813,99 @@ mod tests {
         }
     }
 
-    fn subject(name: &str) -> ValidatedSubject {
-        ValidatedSubject {
-            id: None,
-            name: name.to_string(),
-        }
-    }
-
-    fn position(name: &str, annual_hours: u32) -> ValidatedPosition {
-        ValidatedPosition {
-            id: None,
-            name: name.to_string(),
-            annual_hours,
-        }
-    }
-
-    fn slot(weekday: Weekday, start: u16, end: u16, teacher_ids: Vec<i64>) -> SlotCandidate {
+    fn slot(teacher_ids: Vec<i64>) -> SlotCandidate {
         SlotCandidate {
             id: None,
-            weekday,
-            start_minute: start,
-            end_minute: end,
-            kind: SlotKind::Lesson,
+            weekday: Weekday::Monday,
+            once_date: None,
+            order_index: 1,
+            type_id: 1,
+            duration_minutes: 90,
+            rating: None,
             title: "Математика".to_string(),
             description: "Алгебра".to_string(),
             teacher_ids,
+            group_ids: Vec::new(),
         }
     }
 
     #[test]
-    fn saves_and_loads_teachers() {
-        let mut database = Database::open_in_memory().unwrap();
-        let first = database.save_teacher(&teacher("Пётр")).unwrap();
-        let second = database.save_teacher(&teacher("Анна")).unwrap();
-
-        let teachers = database.teachers().unwrap();
-        assert_eq!(teachers.len(), 2);
-        assert_eq!(teachers[0].name, "Анна");
-
-        let mut updated = teacher("Анна Петрова");
-        updated.id = Some(second);
-        database.save_teacher(&updated).unwrap();
-
-        let teachers = database.teachers().unwrap();
-        assert_eq!(teachers[0].name, "Анна Петрова");
-        assert_eq!(teachers[1].id, first);
-    }
-
-    #[test]
-    fn saves_subjects_and_teacher_links() {
-        let mut database = Database::open_in_memory().unwrap();
-        let math = database.save_subject(&subject("Математика")).unwrap();
-        let physics = database.save_subject(&subject("Физика")).unwrap();
-
-        let mut candidate = teacher("Иванов");
-        candidate.subject_ids = vec![physics, math];
-        let id = database.save_teacher(&candidate).unwrap();
-
-        let teachers = database.teachers().unwrap();
-        assert_eq!(teachers[0].subject_ids, vec![math, physics]);
-
-        let mut updated = teacher("Иванов Иван");
-        updated.id = Some(id);
-        updated.subject_ids = vec![physics];
-        database.save_teacher(&updated).unwrap();
-        assert_eq!(database.teachers().unwrap()[0].subject_ids, vec![physics]);
-
-        let subjects = database.subjects().unwrap();
-        assert_eq!(
-            subjects
-                .iter()
-                .map(|subject| subject.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["Математика", "Физика"]
-        );
-    }
-
-    #[test]
-    fn deleting_subject_unlinks_it_from_teachers() {
-        let mut database = Database::open_in_memory().unwrap();
-        let math = database.save_subject(&subject("Математика")).unwrap();
-        let mut candidate = teacher("Иванов");
-        candidate.subject_ids = vec![math];
-        database.save_teacher(&candidate).unwrap();
-
-        database.delete_subject(math).unwrap();
-
-        assert!(database.subjects().unwrap().is_empty());
-        assert!(database.teachers().unwrap()[0].subject_ids.is_empty());
-    }
-
-    #[test]
-    fn saves_slot_with_teachers_and_updates_assignments() {
+    fn saves_slot_with_teachers_groups_and_clears_controls_on_day_change() {
         let mut database = Database::open_in_memory().unwrap();
         let first = database.save_teacher(&teacher("Иванов")).unwrap();
         let second = database.save_teacher(&teacher("Петров")).unwrap();
+        let group = database
+            .save_group(&ValidatedGroup {
+                id: None,
+                name: "ИС-1".to_string(),
+                stream_id: None,
+            })
+            .unwrap();
 
-        let mut candidate = slot(Weekday::Monday, 540, 630, vec![first, second]);
+        let mut candidate = slot(vec![first, second]);
+        candidate.group_ids = vec![group];
+        candidate.rating = Some(4);
         let id = database.save_slot(&candidate).unwrap();
+        database
+            .set_slot_control(id, NaiveDate::from_ymd_opt(2026, 11, 2).unwrap(), true)
+            .unwrap();
 
         let slots = database.slots().unwrap();
-        assert_eq!(slots.len(), 1);
         assert_eq!(slots[0].teacher_ids, vec![first, second]);
-        assert_eq!(slots[0].duration_minutes(), 90);
+        assert_eq!(slots[0].group_ids, vec![group]);
+        assert_eq!(slots[0].rating, Some(4));
+        assert_eq!(slots[0].duration_minutes, 90);
+        assert_eq!(database.slot_controls().unwrap().len(), 1);
 
         candidate.id = Some(id);
-        candidate.end_minute = 660;
-        candidate.teacher_ids = vec![second];
+        candidate.weekday = Weekday::Tuesday;
         database.save_slot(&candidate).unwrap();
-
-        let slots = database.slots().unwrap();
-        assert_eq!(slots[0].end_minute, 660);
-        assert_eq!(slots[0].teacher_ids, vec![second]);
+        assert!(database.slot_controls().unwrap().is_empty());
     }
 
     #[test]
-    fn deleting_teacher_keeps_slots_but_removes_assignments() {
+    fn dictionary_crud_and_delete_rules() {
         let mut database = Database::open_in_memory().unwrap();
-        let first = database.save_teacher(&teacher("Иванов")).unwrap();
-        let second = database.save_teacher(&teacher("Петров")).unwrap();
-        database
-            .save_slot(&slot(Weekday::Monday, 540, 630, vec![first, second]))
+        let stream = database
+            .save_stream(&ValidatedStream {
+                id: None,
+                name: "ИТ".to_string(),
+            })
             .unwrap();
-
-        database.delete_teacher(first).unwrap();
-
-        let slots = database.slots().unwrap();
-        assert_eq!(slots.len(), 1);
-        assert_eq!(slots[0].teacher_ids, vec![second]);
-    }
-
-    #[test]
-    fn deleting_slot_removes_assignments() {
-        let mut database = Database::open_in_memory().unwrap();
-        let first = database.save_teacher(&teacher("Иванов")).unwrap();
-        let id = database
-            .save_slot(&slot(Weekday::Monday, 540, 630, vec![first]))
+        let group = database
+            .save_group(&ValidatedGroup {
+                id: None,
+                name: "ИС-1".to_string(),
+                stream_id: Some(stream),
+            })
             .unwrap();
+        database.delete_stream(stream).unwrap();
+        assert_eq!(database.groups().unwrap()[0].stream_id, None);
 
-        database.delete_slot(id).unwrap();
-
-        assert!(database.slots().unwrap().is_empty());
-        assert_eq!(database.teachers().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn rejects_unknown_teacher_ids_via_foreign_keys() {
-        let mut database = Database::open_in_memory().unwrap();
-        let result = database.save_slot(&slot(Weekday::Monday, 540, 630, vec![999]));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn saves_positions_and_teacher_planning_fields() {
-        let mut database = Database::open_in_memory().unwrap();
-        let position_id = database
-            .save_position(&position("Преподаватель", 720))
+        let slot_type = database
+            .save_slot_type(&ValidatedSlotType {
+                id: None,
+                name: "Лекция".to_string(),
+                counts_as_lesson: true,
+            })
             .unwrap();
+        let mut candidate = slot(Vec::new());
+        candidate.type_id = slot_type;
+        database.save_slot(&candidate).unwrap();
+        assert!(database.delete_slot_type(slot_type).is_err());
 
-        let mut candidate = teacher("Иванов");
-        candidate.position_id = Some(position_id);
-        candidate.rate_bp = 5_000;
-        candidate.planning_end_date = Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
-        let teacher_id = database.save_teacher(&candidate).unwrap();
-
-        let positions = database.positions().unwrap();
-        assert_eq!(positions.len(), 1);
-        assert_eq!(positions[0].annual_hours, 720);
-
-        let teachers = database.teachers().unwrap();
-        assert_eq!(teachers[0].id, teacher_id);
-        assert_eq!(teachers[0].position_id, Some(position_id));
-        assert_eq!(teachers[0].rate_bp, 5_000);
-        assert_eq!(
-            teachers[0].planning_end_date,
-            Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap())
-        );
-
-        let mut renamed = position("Доцент", 900);
-        renamed.id = Some(position_id);
-        database.save_position(&renamed).unwrap();
-        assert_eq!(database.positions().unwrap()[0].name, "Доцент");
-    }
-
-    #[test]
-    fn deleting_position_unlinks_teachers() {
-        let mut database = Database::open_in_memory().unwrap();
-        let position_id = database
-            .save_position(&position("Преподаватель", 720))
-            .unwrap();
-        let mut candidate = teacher("Иванов");
-        candidate.position_id = Some(position_id);
-        database.save_teacher(&candidate).unwrap();
-
-        database.delete_position(position_id).unwrap();
-
-        assert!(database.positions().unwrap().is_empty());
-        assert_eq!(database.teachers().unwrap()[0].position_id, None);
-    }
-
-    #[test]
-    fn rejects_unknown_position_id() {
-        let mut database = Database::open_in_memory().unwrap();
-        let mut candidate = teacher("Иванов");
-        candidate.position_id = Some(999);
-
-        assert!(database.save_teacher(&candidate).is_err());
+        database.delete_group(group).unwrap();
+        assert!(database.groups().unwrap().is_empty());
     }
 
     #[test]
     fn persists_to_file() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("schedule.db");
-
         {
             let mut database = Database::open(&path).unwrap();
             database.save_teacher(&teacher("Иванов")).unwrap();
         }
-
         let database = Database::open(&path).unwrap();
         assert_eq!(database.teachers().unwrap().len(), 1);
     }

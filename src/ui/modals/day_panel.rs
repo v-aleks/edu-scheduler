@@ -1,0 +1,168 @@
+use chrono::Datelike;
+use iced::widget::{button, checkbox, container, row, scrollable, space, text};
+use iced::{Alignment, Element, Fill, Length};
+
+use crate::app::{App, DayPanel, Message};
+use crate::domain::date::month_name_genitive;
+use crate::domain::model::Weekday;
+use crate::ui::theme;
+
+pub fn view<'a>(app: &'a App, panel: &'a DayPanel) -> Element<'a, Message> {
+    let Some(teacher) = app.teacher(panel.teacher_id) else {
+        return text("Преподаватель не найден").into();
+    };
+    let slots = app.day_slots(panel.teacher_id, panel.date);
+    let weekday = Weekday::from_date(panel.date);
+    let date_label = format!(
+        "{}, {} {} {}",
+        weekday.long_label(),
+        panel.date.day(),
+        month_name_genitive(panel.date.month()),
+        panel.date.year()
+    );
+
+    let mut list = iced::widget::column![].spacing(8).width(Fill);
+    for slot in &slots {
+        let completed = app.slot_control_completed(slot.id, panel.date);
+        let slot_type = app
+            .slot_type(slot.type_id)
+            .map(|slot_type| slot_type.name.as_str())
+            .unwrap_or("Без типа");
+        let rating = slot
+            .rating
+            .map(|rating| format!(" · рейтинг {rating}"))
+            .unwrap_or_default();
+        let group_names: Vec<&str> = slot
+            .group_ids
+            .iter()
+            .filter_map(|id| app.group(*id).map(|group| group.name.as_str()))
+            .collect();
+        let groups = if group_names.is_empty() {
+            "Без групп".to_string()
+        } else {
+            group_names.join(", ")
+        };
+
+        let control: Element<'_, Message> = if panel.date <= app.today() {
+            checkbox(completed)
+                .label("Контроль")
+                .size(14)
+                .on_toggle({
+                    let slot_id = slot.id;
+                    let date = panel.date;
+                    move |_| Message::ToggleControl { slot_id, date }
+                })
+                .into()
+        } else {
+            row![
+                checkbox(completed).label("Контроль").size(14),
+                text("доступен в день занятия").size(10).color(theme::MUTED),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into()
+        };
+
+        list = list.push(
+            container(
+                iced::widget::column![
+                    row![
+                        container(
+                            text(slot.order_index.to_string())
+                                .size(12)
+                                .font(theme::semibold())
+                                .color(theme::ACCENT),
+                        )
+                        .padding([3, 8])
+                        .style(theme::muted_box),
+                        iced::widget::column![
+                            text(slot.display_title().to_string())
+                                .size(14)
+                                .font(theme::semibold())
+                                .color(theme::TEXT),
+                            text(format!(
+                                "{slot_type} · {} мин{rating} · {groups}",
+                                slot.duration_minutes
+                            ))
+                            .size(11)
+                            .color(theme::MUTED),
+                        ]
+                        .spacing(1)
+                        .width(Fill),
+                        button(text("Изменить").size(11))
+                            .padding([6, 9])
+                            .style(theme::secondary_button)
+                            .on_press(Message::OpenSlot(slot.id)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .width(Fill),
+                    control,
+                ]
+                .spacing(8)
+                .width(Fill),
+            )
+            .padding(12)
+            .width(Fill)
+            .style(theme::card),
+        );
+    }
+
+    if slots.is_empty() {
+        list = list.push(
+            container(text("В этот день занятий нет").size(12).color(theme::MUTED))
+                .padding(16)
+                .width(Fill)
+                .style(theme::muted_box),
+        );
+    }
+
+    let can_add = slots.len() < 5;
+    let add: Element<'_, Message> = if can_add {
+        button(text("+ Слот в этот день").size(12))
+            .padding([8, 12])
+            .style(theme::primary_button)
+            .on_press(Message::OpenNewSlotFor {
+                weekday,
+                teacher_id: panel.teacher_id,
+                date: panel.date,
+            })
+            .into()
+    } else {
+        text("Все пять порядков заняты")
+            .size(11)
+            .color(theme::MUTED)
+            .into()
+    };
+
+    container(
+        iced::widget::column![
+            row![
+                iced::widget::column![
+                    text(format!("{} — {}", teacher.display_name(), date_label))
+                        .size(17)
+                        .font(theme::bold())
+                        .color(theme::TEXT),
+                    text(format!("Занято слотов: {}", slots.len()))
+                        .size(11)
+                        .color(theme::MUTED),
+                ]
+                .spacing(2)
+                .width(Fill),
+                button(text("×").size(20))
+                    .padding([0, 8])
+                    .style(theme::ghost_button)
+                    .on_press(Message::CloseModal),
+            ]
+            .align_y(Alignment::Center),
+            scrollable(list).height(Length::Fixed(330.0)),
+            row![space().width(0), add].align_y(Alignment::Center),
+        ]
+        .spacing(14)
+        .width(Fill),
+    )
+    .width(Length::Fixed(680.0))
+    .padding(22)
+    .style(theme::modal)
+    .into()
+}

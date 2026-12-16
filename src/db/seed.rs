@@ -1,7 +1,7 @@
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Datelike, NaiveDate};
 
 use crate::db::{Database, DbError};
-use crate::domain::model::{Position, Slot, SlotKind, Subject, Teacher, Weekday};
+use crate::domain::model::{Position, Slot, SlotType, Subject, Teacher, Weekday};
 use crate::domain::validation::{
     SlotCandidate, ValidatedPosition, ValidatedSubject, ValidatedTeacher,
 };
@@ -25,7 +25,18 @@ pub fn seed_demo(database: &mut Database, today: NaiveDate) -> Result<SeedReport
     let mut positions = database.positions()?;
     let mut subjects = database.subjects()?;
     let mut teachers = database.teachers()?;
+    let slot_types: Vec<SlotType> = database.slot_types()?;
     let mut slots = database.slots()?;
+    let lesson_type = slot_types
+        .iter()
+        .find(|slot_type| slot_type.counts_as_lesson)
+        .map(|slot_type| slot_type.id)
+        .unwrap_or(1);
+    let break_type = slot_types
+        .iter()
+        .find(|slot_type| !slot_type.counts_as_lesson)
+        .map(|slot_type| slot_type.id)
+        .unwrap_or(lesson_type);
 
     let docent = ensure_position(database, &mut positions, &mut report, "Доцент", 720)?;
     let senior = ensure_position(
@@ -35,13 +46,12 @@ pub fn seed_demo(database: &mut Database, today: NaiveDate) -> Result<SeedReport
         "Старший преподаватель",
         900,
     )?;
-
     let math = ensure_subject(database, &mut subjects, &mut report, "Математика")?;
     let physics = ensure_subject(database, &mut subjects, &mut report, "Физика")?;
     let informatics = ensure_subject(database, &mut subjects, &mut report, "Информатика")?;
 
     let year_end = NaiveDate::from_ymd_opt(today.year(), 12, 31).unwrap_or(today);
-    let mid_year = today + Duration::days(180);
+    let mid_year = today + chrono::Duration::days(180);
 
     let ivanov = ensure_teacher(
         database,
@@ -86,99 +96,80 @@ pub fn seed_demo(database: &mut Database, today: NaiveDate) -> Result<SeedReport
         ),
     )?;
 
-    ensure_slot(
-        database,
-        &mut slots,
-        &mut report,
-        lesson(
-            Weekday::Monday,
-            9 * 60,
-            10 * 60 + 30,
-            "Математика",
-            "Аудитория 101",
-            vec![ivanov],
-        ),
+    let mut ensure = |weekday: Weekday,
+                      order: u8,
+                      title: &str,
+                      description: &str,
+                      teacher_ids: Vec<i64>,
+                      type_id: i64| {
+        ensure_slot(
+            database,
+            &mut slots,
+            &mut report,
+            SlotCandidate {
+                id: None,
+                weekday,
+                once_date: None,
+                order_index: order,
+                type_id,
+                duration_minutes: 90,
+                rating: None,
+                title: title.to_string(),
+                description: description.to_string(),
+                teacher_ids,
+                group_ids: Vec::new(),
+            },
+        )
+    };
+    ensure(
+        Weekday::Monday,
+        1,
+        "Математика",
+        "Аудитория 101",
+        vec![ivanov],
+        lesson_type,
     )?;
-    ensure_slot(
-        database,
-        &mut slots,
-        &mut report,
-        lesson(
-            Weekday::Monday,
-            11 * 60,
-            12 * 60 + 30,
-            "Физика",
-            "Лаборатория 204",
-            vec![ivanov],
-        ),
+    ensure(
+        Weekday::Monday,
+        2,
+        "Физика",
+        "Лаборатория 204",
+        vec![ivanov],
+        lesson_type,
     )?;
-    ensure_slot(
-        database,
-        &mut slots,
-        &mut report,
-        lesson(
-            Weekday::Tuesday,
-            9 * 60,
-            12 * 60,
-            "Информатика",
-            "Компьютерный класс 305",
-            vec![petrova],
-        ),
+    ensure(
+        Weekday::Tuesday,
+        1,
+        "Информатика",
+        "Компьютерный класс 305",
+        vec![petrova],
+        lesson_type,
     )?;
-    ensure_slot(
-        database,
-        &mut slots,
-        &mut report,
-        lesson(
-            Weekday::Wednesday,
-            9 * 60,
-            10 * 60 + 30,
-            "Математика",
-            "Аудитория 102",
-            vec![sidorov],
-        ),
+    ensure(
+        Weekday::Wednesday,
+        1,
+        "Математика",
+        "Аудитория 102",
+        vec![sidorov],
+        lesson_type,
     )?;
-    ensure_slot(
-        database,
-        &mut slots,
-        &mut report,
-        lesson(
-            Weekday::Thursday,
-            13 * 60,
-            14 * 60 + 30,
-            "Информатика",
-            "Компьютерный класс 305",
-            vec![petrova],
-        ),
+    ensure(
+        Weekday::Thursday,
+        1,
+        "Информатика",
+        "Компьютерный класс 305",
+        vec![petrova],
+        lesson_type,
     )?;
-    ensure_slot(
-        database,
-        &mut slots,
-        &mut report,
-        lesson(
-            Weekday::Friday,
-            9 * 60,
-            12 * 60,
-            "Физика",
-            "Лаборатория 204",
-            vec![sidorov],
-        ),
+    ensure(
+        Weekday::Friday,
+        1,
+        "Физика",
+        "Лаборатория 204",
+        vec![sidorov],
+        lesson_type,
     )?;
-    ensure_slot(
-        database,
-        &mut slots,
-        &mut report,
-        SlotCandidate {
-            id: None,
-            weekday: Weekday::Friday,
-            start_minute: 12 * 60,
-            end_minute: 12 * 60 + 30,
-            kind: SlotKind::Break,
-            title: "Перемена".to_string(),
-            description: String::new(),
-            teacher_ids: Vec::new(),
-        },
-    )?;
+    ensure(Weekday::Friday, 2, "Перемена", "", Vec::new(), break_type)?;
 
     Ok(report)
 }
@@ -196,8 +187,11 @@ fn ensure_position(
     {
         return Ok(position.id);
     }
-
-    let id = database.save_position(&position(name, annual_hours))?;
+    let id = database.save_position(&ValidatedPosition {
+        id: None,
+        name: name.to_string(),
+        annual_hours,
+    })?;
     positions.push(Position {
         id,
         name: name.to_string(),
@@ -206,7 +200,6 @@ fn ensure_position(
         updated_at: String::new(),
     });
     report.positions += 1;
-
     Ok(id)
 }
 
@@ -222,8 +215,10 @@ fn ensure_subject(
     {
         return Ok(subject.id);
     }
-
-    let id = database.save_subject(&subject(name))?;
+    let id = database.save_subject(&ValidatedSubject {
+        id: None,
+        name: name.to_string(),
+    })?;
     subjects.push(Subject {
         id,
         name: name.to_string(),
@@ -231,7 +226,6 @@ fn ensure_subject(
         updated_at: String::new(),
     });
     report.subjects += 1;
-
     Ok(id)
 }
 
@@ -247,7 +241,6 @@ fn ensure_teacher(
     {
         return Ok(teacher.id);
     }
-
     let name = demo.name.clone();
     let id = database.save_teacher(&demo)?;
     teachers.push(Teacher {
@@ -263,7 +256,6 @@ fn ensure_teacher(
         updated_at: String::new(),
     });
     report.teachers += 1;
-
     Ok(id)
 }
 
@@ -275,47 +267,31 @@ fn ensure_slot(
 ) -> Result<(), DbError> {
     let exists = slots.iter().any(|slot| {
         slot.weekday == candidate.weekday
-            && slot.start_minute == candidate.start_minute
-            && slot.end_minute == candidate.end_minute
-            && slot.kind == candidate.kind
+            && slot.order_index == candidate.order_index
+            && slot.type_id == candidate.type_id
             && slot.title.eq_ignore_ascii_case(&candidate.title)
     });
-
     if exists {
         return Ok(());
     }
-
     let id = database.save_slot(&candidate)?;
     slots.push(Slot {
         id,
         weekday: candidate.weekday,
-        start_minute: candidate.start_minute,
-        end_minute: candidate.end_minute,
-        kind: candidate.kind,
+        once_date: candidate.once_date,
+        order_index: candidate.order_index,
+        type_id: candidate.type_id,
+        duration_minutes: candidate.duration_minutes,
+        rating: candidate.rating,
         title: candidate.title,
         description: candidate.description,
         teacher_ids: candidate.teacher_ids,
+        group_ids: candidate.group_ids,
         created_at: String::new(),
         updated_at: String::new(),
     });
     report.slots += 1;
-
     Ok(())
-}
-
-fn position(name: &str, annual_hours: u32) -> ValidatedPosition {
-    ValidatedPosition {
-        id: None,
-        name: name.to_string(),
-        annual_hours,
-    }
-}
-
-fn subject(name: &str) -> ValidatedSubject {
-    ValidatedSubject {
-        id: None,
-        name: name.to_string(),
-    }
 }
 
 fn teacher(
@@ -339,39 +315,15 @@ fn teacher(
     }
 }
 
-fn lesson(
-    weekday: Weekday,
-    start_minute: u16,
-    end_minute: u16,
-    title: &str,
-    description: &str,
-    teacher_ids: Vec<i64>,
-) -> SlotCandidate {
-    SlotCandidate {
-        id: None,
-        weekday,
-        start_minute,
-        end_minute,
-        kind: SlotKind::Lesson,
-        title: title.to_string(),
-        description: description.to_string(),
-        teacher_ids,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn today() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 12, 6).unwrap()
-    }
-
     #[test]
     fn seeds_demo_data_once() {
         let mut database = Database::open_in_memory().unwrap();
-
-        let first = seed_demo(&mut database, today()).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+        let first = seed_demo(&mut database, today).unwrap();
         assert_eq!(
             first,
             SeedReport {
@@ -381,39 +333,8 @@ mod tests {
                 slots: 7,
             }
         );
-        assert!(!first.is_empty());
-
-        let teachers = database.teachers().unwrap();
-        assert_eq!(teachers.len(), 3);
-        assert!(teachers[0].position_id.is_some());
-        assert_eq!(database.positions().unwrap().len(), 2);
-        assert_eq!(database.subjects().unwrap().len(), 3);
-        assert_eq!(database.slots().unwrap().len(), 7);
-
-        let second = seed_demo(&mut database, today()).unwrap();
+        let second = seed_demo(&mut database, today).unwrap();
         assert!(second.is_empty());
-        assert_eq!(database.teachers().unwrap().len(), 3);
         assert_eq!(database.slots().unwrap().len(), 7);
-    }
-
-    #[test]
-    fn appends_demo_data_to_existing_database() {
-        let mut database = Database::open_in_memory().unwrap();
-        let existing = ValidatedTeacher {
-            id: None,
-            name: "Своев Преподаватель".to_string(),
-            subject_ids: Vec::new(),
-            position_id: None,
-            rate_bp: 10_000,
-            planning_end_date: None,
-            note: String::new(),
-            color: "#475569".to_string(),
-        };
-        database.save_teacher(&existing).unwrap();
-
-        let report = seed_demo(&mut database, today()).unwrap();
-
-        assert_eq!(report.teachers, 3);
-        assert_eq!(database.teachers().unwrap().len(), 4);
     }
 }

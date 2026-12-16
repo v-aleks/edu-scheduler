@@ -1,8 +1,14 @@
 //! Пользовательский интерфейс.
 
-pub mod calendar;
-mod modals;
+mod dictionaries;
+mod groups;
+mod modal_helpers;
+pub mod modals;
+mod nav;
 mod positions;
+pub(crate) mod schedule;
+mod slot_types;
+mod streams;
 mod strings;
 mod subjects;
 mod teachers;
@@ -20,21 +26,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 
     let content: Element<'_, Message> = match app.screen {
-        Screen::Calendar => calendar::view(app),
-        Screen::Teachers => teachers::view(app),
-        Screen::Subjects => subjects::view(app),
-        Screen::Positions => positions::view(app),
+        Screen::Calendar => schedule::view(app),
         Screen::Workload => workload::view(app),
+        Screen::Dictionaries(tab) => dictionaries::view(app, tab),
     };
 
-    let mut page = column![calendar::toolbar::view(app)]
-        .spacing(0)
-        .height(Fill);
-
-    if let Some(banner) = calendar::toolbar::banner(app) {
+    let mut page = column![nav::view(app)].spacing(0).height(Fill);
+    if let Some(banner) = nav::banner(app) {
         page = page.push(container(banner).padding([0, 16]).padding([8, 0]));
     }
-
     page = page.push(content);
 
     let page: Element<'_, Message> = container(page)
