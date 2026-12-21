@@ -16,6 +16,10 @@ pub fn view(editor: &SlotTypeEditor) -> Element<'_, Message> {
         .on_input(|value| Message::SlotTypeForm(FormMessage::Name(value)))
         .padding([8, 10])
         .size(13);
+    let alias = text_input("Например, л", &editor.alias)
+        .on_input(|value| Message::SlotTypeForm(FormMessage::Alias(value)))
+        .padding([8, 10])
+        .size(13);
     let counts: Element<'_, Message> = checkbox(editor.counts_as_lesson)
         .label("Учитывать в нагрузке")
         .size(15)
@@ -24,6 +28,10 @@ pub fn view(editor: &SlotTypeEditor) -> Element<'_, Message> {
 
     let mut content = iced::widget::column![
         section("Название", name.into()),
+        section("Сокращение для импорта (alias)", alias.into()),
+        text("Необязательно. Например, alias «л» связывает колонку «Вид занятия» с лекцией.")
+            .size(11)
+            .color(theme::MUTED),
         counts,
         text("Занятия с выключенным признаком не входят в часы и дни нагрузки.")
             .size(11)

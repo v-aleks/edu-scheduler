@@ -4,11 +4,13 @@ use std::path::PathBuf;
 use chrono::{Datelike, Local, NaiveDate};
 
 use crate::db::Database;
-use crate::domain::date::{format_date_input, month_grid, week_dates};
+use crate::domain::date::{format_date_input, month_bounds, month_grid, week_dates};
+use crate::domain::import::{ImportReport, ParsedImport};
 use crate::domain::model::{
     Group, GroupId, Location, LocationId, Position, PositionId, Slot, SlotControl, SlotId,
     SlotType, SlotTypeId, Stream, StreamId, Subject, SubjectId, Teacher, TeacherId, Weekday,
 };
+use crate::domain::report::{ReportPeriod, TeacherScope};
 use crate::domain::validation::{
     GroupDraft, LocationDraft, PositionDraft, SlotDraft, SlotTypeDraft, StreamDraft, SubjectDraft,
     TeacherDraft, ValidatedSubject, format_rate_value, validate_subject_draft,
@@ -24,7 +26,95 @@ pub const TEACHER_COLORS: [&str; 10] = [
 pub enum Screen {
     Calendar,
     Workload,
+    Reports,
     Dictionaries(DictionaryTab),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditoriumQuery {
+    pub period: ReportPeriod,
+    pub teacher_scope: TeacherScope,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReportsState {
+    pub teacher_id: Option<TeacherId>,
+    pub from_date: String,
+    pub to_date: String,
+    pub error: Option<String>,
+    pub applied: AuditoriumQuery,
+}
+
+impl ReportsState {
+    fn current_month(today: NaiveDate) -> Self {
+        let (from, to) = month_bounds(today);
+        Self {
+            teacher_id: None,
+            from_date: format_date_input(from),
+            to_date: format_date_input(to),
+            error: None,
+            applied: AuditoriumQuery {
+                period: ReportPeriod::new(from, to).expect("month bounds are ordered"),
+                teacher_scope: TeacherScope::All,
+            },
+        }
+    }
+
+    pub(crate) fn reset_to_month(&mut self, today: NaiveDate) {
+        let fresh = Self::current_month(today);
+        self.teacher_id = fresh.teacher_id;
+        self.from_date = fresh.from_date;
+        self.to_date = fresh.to_date;
+        self.error = None;
+        self.applied = fresh.applied;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportTeacherChoice {
+    pub id: Option<TeacherId>,
+    pub label: String,
+}
+
+impl ReportTeacherChoice {
+    pub fn all() -> Self {
+        Self {
+            id: None,
+            label: "Все преподаватели".to_string(),
+        }
+    }
+
+    pub fn teacher(teacher: &Teacher) -> Self {
+        Self {
+            id: Some(teacher.id),
+            label: teacher.display_name().to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for ReportTeacherChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LessonTeacherFilter {
+    All,
+    Unassigned,
+    Teacher(TeacherId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LessonTeacherChoice {
+    pub filter: LessonTeacherFilter,
+    pub label: String,
+}
+
+impl std::fmt::Display for LessonTeacherChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,10 +126,11 @@ pub enum DictionaryTab {
     Groups,
     Streams,
     Locations,
+    Slots,
 }
 
 impl DictionaryTab {
-    pub const ALL: [DictionaryTab; 7] = [
+    pub const ALL: [DictionaryTab; 8] = [
         DictionaryTab::Teachers,
         DictionaryTab::Subjects,
         DictionaryTab::Positions,
@@ -47,6 +138,7 @@ impl DictionaryTab {
         DictionaryTab::Groups,
         DictionaryTab::Streams,
         DictionaryTab::Locations,
+        DictionaryTab::Slots,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -58,6 +150,7 @@ impl DictionaryTab {
             DictionaryTab::Groups => "Группы",
             DictionaryTab::Streams => "Потоки",
             DictionaryTab::Locations => "Места проведения",
+            DictionaryTab::Slots => "Занятия",
         }
     }
 }
@@ -83,15 +176,17 @@ pub enum Modal {
     Stream(StreamEditor),
     Location(LocationEditor),
     Export(ExportEditor),
+    Import(ImportEditor),
     Day(DayPanel),
     ConfirmDeleteTeacher(ConfirmDeleteTeacher),
     ConfirmDeleteSubject(ConfirmDeleteSubject),
     ConfirmDeletePosition(ConfirmDeletePosition),
+    ConfirmDeleteAllSlots(ConfirmDeleteAllSlots),
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct DayPanel {
-    pub teacher_id: TeacherId,
+    pub teacher_id: Option<TeacherId>,
     pub date: NaiveDate,
 }
 
@@ -104,6 +199,7 @@ pub struct SlotEditor {
     pub duration: String,
     pub rating: String,
     pub location_id: Option<LocationId>,
+    pub subject_id: Option<SubjectId>,
     pub topic_number: String,
     pub description: String,
     pub selected_teachers: BTreeSet<TeacherId>,
@@ -127,6 +223,7 @@ pub struct TeacherEditor {
 pub struct SubjectEditor {
     pub id: Option<SubjectId>,
     pub name: String,
+    pub alias: String,
     pub error: Option<String>,
     pub confirm_delete: bool,
 }
@@ -142,6 +239,7 @@ pub struct PositionEditor {
 pub struct SlotTypeEditor {
     pub id: Option<SlotTypeId>,
     pub name: String,
+    pub alias: String,
     pub counts_as_lesson: bool,
     pub error: Option<String>,
     pub confirm_delete: bool,
@@ -164,6 +262,17 @@ pub struct StreamEditor {
 
 pub struct ExportEditor {
     pub path: String,
+    pub error: Option<String>,
+}
+
+pub struct ImportEditor {
+    pub path: String,
+    pub department: String,
+    pub sheet_names: Vec<String>,
+    pub sheet: Option<String>,
+    pub parsed: Option<ParsedImport>,
+    pub report: Option<ImportReport>,
+    pub imported: bool,
     pub error: Option<String>,
 }
 
@@ -190,6 +299,10 @@ pub struct ConfirmDeletePosition {
     pub id: PositionId,
     pub name: String,
     pub linked_teachers: usize,
+}
+
+pub struct ConfirmDeleteAllSlots {
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,6 +389,34 @@ impl std::fmt::Display for LocationChoice {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubjectChoice {
+    pub id: Option<SubjectId>,
+    pub label: String,
+}
+
+impl SubjectChoice {
+    pub fn none() -> Self {
+        Self {
+            id: None,
+            label: "Без дисциплины".to_string(),
+        }
+    }
+
+    pub fn subject(subject: &Subject) -> Self {
+        Self {
+            id: Some(subject.id),
+            label: subject.name.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for SubjectChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
 pub struct App {
     pub(crate) db: Option<Database>,
     pub(crate) db_path: PathBuf,
@@ -290,6 +431,7 @@ pub struct App {
     pub(crate) slots: Vec<Slot>,
     pub(crate) controls: Vec<SlotControl>,
     pub(crate) workload_year: i32,
+    pub(crate) report: ReportsState,
     pub(crate) anchor: NaiveDate,
     pub(crate) view: CalendarView,
     pub(crate) screen: Screen,
@@ -297,6 +439,7 @@ pub struct App {
     pub(crate) banner: Option<Banner>,
     pub(crate) teacher_search: String,
     pub(crate) subject_search: String,
+    pub(crate) lesson_teacher_filter: LessonTeacherFilter,
     pub(crate) screenshot_path: Option<PathBuf>,
     pub(crate) screenshot_requested: bool,
 }
@@ -340,6 +483,7 @@ impl App {
             slots: Vec::new(),
             controls: Vec::new(),
             workload_year: now.year(),
+            report: ReportsState::current_month(now),
             anchor: now,
             view: CalendarView::Month,
             screen: Screen::Calendar,
@@ -347,6 +491,7 @@ impl App {
             banner: None,
             teacher_search: String::new(),
             subject_search: String::new(),
+            lesson_teacher_filter: LessonTeacherFilter::All,
             screenshot_path: None,
             screenshot_requested: false,
         };
@@ -374,6 +519,7 @@ impl App {
             slots: Vec::new(),
             controls: Vec::new(),
             workload_year: now.year(),
+            report: ReportsState::current_month(now),
             anchor: now,
             view: CalendarView::Month,
             screen: Screen::Calendar,
@@ -381,6 +527,7 @@ impl App {
             banner: None,
             teacher_search: String::new(),
             subject_search: String::new(),
+            lesson_teacher_filter: LessonTeacherFilter::All,
             screenshot_path: None,
             screenshot_requested: false,
         }
@@ -417,11 +564,38 @@ impl App {
         self.locations = database.locations().map_err(|e| e.to_string())?;
         self.slots = database.slots().map_err(|e| e.to_string())?;
         self.controls = database.slot_controls().map_err(|e| e.to_string())?;
+        self.reconcile_report_teacher();
+        self.reconcile_lesson_teacher_filter();
         Ok(())
     }
 
     pub(crate) fn set_banner(&mut self, text: impl Into<String>) {
         self.banner = Some(Banner { text: text.into() });
+    }
+
+    fn reconcile_report_teacher(&mut self) {
+        let draft_missing = self
+            .report
+            .teacher_id
+            .is_some_and(|id| self.teacher(id).is_none());
+        let applied_missing = matches!(
+            self.report.applied.teacher_scope,
+            TeacherScope::Only(id) if self.teacher(id).is_none()
+        );
+
+        if draft_missing || applied_missing {
+            self.report.teacher_id = None;
+            self.report.applied.teacher_scope = TeacherScope::All;
+            self.set_banner("Преподаватель удален. В отчете выбраны все преподаватели.");
+        }
+    }
+
+    fn reconcile_lesson_teacher_filter(&mut self) {
+        if let LessonTeacherFilter::Teacher(id) = self.lesson_teacher_filter
+            && self.teacher(id).is_none()
+        {
+            self.lesson_teacher_filter = LessonTeacherFilter::All;
+        }
     }
 
     pub(crate) fn today(&self) -> NaiveDate {
@@ -488,6 +662,71 @@ impl App {
         choices
     }
 
+    pub(crate) fn subject_choices(&self) -> Vec<SubjectChoice> {
+        let mut choices = vec![SubjectChoice::none()];
+        choices.extend(self.subjects.iter().map(SubjectChoice::subject));
+        choices
+    }
+
+    pub(crate) fn current_subject_choice(&self, id: Option<SubjectId>) -> SubjectChoice {
+        id.and_then(|id| self.subject(id))
+            .map(SubjectChoice::subject)
+            .unwrap_or_else(SubjectChoice::none)
+    }
+
+    pub(crate) fn report_teacher_choices(&self) -> Vec<ReportTeacherChoice> {
+        let mut choices = vec![ReportTeacherChoice::all()];
+        choices.extend(self.teachers.iter().map(ReportTeacherChoice::teacher));
+        choices
+    }
+
+    pub(crate) fn current_report_teacher_choice(&self) -> ReportTeacherChoice {
+        self.report
+            .teacher_id
+            .and_then(|id| self.teacher(id))
+            .map(ReportTeacherChoice::teacher)
+            .unwrap_or_else(ReportTeacherChoice::all)
+    }
+
+    pub(crate) fn lesson_teacher_filter_choices(&self) -> Vec<LessonTeacherChoice> {
+        let mut choices = vec![
+            LessonTeacherChoice {
+                filter: LessonTeacherFilter::All,
+                label: "Все преподаватели".to_string(),
+            },
+            LessonTeacherChoice {
+                filter: LessonTeacherFilter::Unassigned,
+                label: "Не назначен".to_string(),
+            },
+        ];
+        choices.extend(self.teachers.iter().map(|teacher| LessonTeacherChoice {
+            filter: LessonTeacherFilter::Teacher(teacher.id),
+            label: teacher.display_name().to_string(),
+        }));
+        choices
+    }
+
+    pub(crate) fn current_lesson_teacher_choice(&self) -> LessonTeacherChoice {
+        self.lesson_teacher_filter_choices()
+            .into_iter()
+            .find(|choice| choice.filter == self.lesson_teacher_filter)
+            .unwrap_or_else(|| LessonTeacherChoice {
+                filter: LessonTeacherFilter::All,
+                label: "Все преподаватели".to_string(),
+            })
+    }
+
+    pub(crate) fn filtered_slots(&self) -> Vec<&Slot> {
+        self.slots
+            .iter()
+            .filter(|slot| match self.lesson_teacher_filter {
+                LessonTeacherFilter::All => true,
+                LessonTeacherFilter::Unassigned => slot.teacher_ids.is_empty(),
+                LessonTeacherFilter::Teacher(teacher_id) => slot.has_teacher(teacher_id),
+            })
+            .collect()
+    }
+
     pub(crate) fn current_location_choice(&self, id: Option<LocationId>) -> LocationChoice {
         id.and_then(|id| self.location(id))
             .map(LocationChoice::location)
@@ -533,6 +772,15 @@ impl App {
         self.subjects
             .iter()
             .any(|s| Some(s.id) != excluding && s.name.trim().to_lowercase() == name)
+    }
+
+    pub(crate) fn subject_alias_exists(&self, alias: &str, excluding: Option<SubjectId>) -> bool {
+        let alias = crate::domain::import::canonical_alias(alias);
+        !alias.is_empty()
+            && self
+                .subjects
+                .iter()
+                .any(|subject| Some(subject.id) != excluding && subject.alias == alias)
     }
 
     pub(crate) fn position_teacher_count(&self, id: PositionId) -> usize {
@@ -582,6 +830,19 @@ impl App {
         self.slot_types
             .iter()
             .any(|t| Some(t.id) != excluding && t.name.trim().to_lowercase() == name)
+    }
+
+    pub(crate) fn slot_type_alias_exists(
+        &self,
+        alias: &str,
+        excluding: Option<SlotTypeId>,
+    ) -> bool {
+        let alias = crate::domain::import::canonical_alias(alias);
+        !alias.is_empty()
+            && self
+                .slot_types
+                .iter()
+                .any(|slot_type| Some(slot_type.id) != excluding && slot_type.alias == alias)
     }
 
     pub(crate) fn stream_name_exists(&self, name: &str, excluding: Option<StreamId>) -> bool {
@@ -676,10 +937,36 @@ impl App {
         slots
     }
 
+    /// Занятия на дату, у которых не выбран ни один преподаватель.
+    pub(crate) fn unassigned_day_slots(&self, date: NaiveDate) -> Vec<&Slot> {
+        let mut slots: Vec<&Slot> = self
+            .slots
+            .iter()
+            .filter(|slot| slot.occurs_on(date) && slot.teacher_ids.is_empty())
+            .collect();
+        slots.sort_by_key(|slot| (slot.order_index, slot.id));
+        slots
+    }
+
+    pub(crate) fn unassigned_slot_count(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| slot.teacher_ids.is_empty())
+            .count()
+    }
+
     pub(crate) fn first_free_order_on(&self, date: NaiveDate, teacher_id: TeacherId) -> Option<u8> {
         (1..=5).find(|order| {
             !self.slots.iter().any(|slot| {
                 slot.occurs_on(date) && slot.order_index == *order && slot.has_teacher(teacher_id)
+            })
+        })
+    }
+
+    fn first_free_unassigned_order_on(&self, date: NaiveDate) -> Option<u8> {
+        (1..=5).find(|order| {
+            !self.slots.iter().any(|slot| {
+                slot.occurs_on(date) && slot.order_index == *order && slot.teacher_ids.is_empty()
             })
         })
     }
@@ -690,6 +977,7 @@ impl App {
     ) {
         let (_, teacher_id, date) =
             prefill.unwrap_or((Weekday::from_date(self.anchor), None, None));
+        let explicit_date = date.is_some();
         let order_date = date.unwrap_or(self.anchor);
         let weekday = Weekday::from_date(order_date);
         let order = match teacher_id {
@@ -697,6 +985,13 @@ impl App {
                 Some(order) => order.to_string(),
                 None => {
                     self.set_banner("У преподавателя уже заняты все пять порядков в этот день");
+                    return;
+                }
+            },
+            None if explicit_date => match self.first_free_unassigned_order_on(order_date) {
+                Some(order) => order.to_string(),
+                None => {
+                    self.set_banner("Все пять порядков занятий без преподавателя уже заняты");
                     return;
                 }
             },
@@ -721,6 +1016,7 @@ impl App {
             duration: "2".to_string(),
             rating: String::new(),
             location_id: None,
+            subject_id: None,
             topic_number: String::new(),
             description: String::new(),
             selected_teachers,
@@ -747,6 +1043,7 @@ impl App {
             duration: ((slot.duration_minutes + 22) / 45).max(1).to_string(),
             rating: slot.rating.map(|r| r.to_string()).unwrap_or_default(),
             location_id: slot.location_id,
+            subject_id: slot.subject_id,
             topic_number: slot.topic_number.clone(),
             description: slot.description.clone(),
             selected_teachers: slot.teacher_ids.iter().copied().collect(),
@@ -815,6 +1112,7 @@ impl App {
         self.modal = Some(Modal::Subject(SubjectEditor {
             id: None,
             name: String::new(),
+            alias: String::new(),
             error: None,
             confirm_delete: false,
         }));
@@ -828,6 +1126,7 @@ impl App {
         self.modal = Some(Modal::Subject(SubjectEditor {
             id: Some(subject.id),
             name: subject.name.clone(),
+            alias: subject.alias.clone(),
             error: None,
             confirm_delete: false,
         }));
@@ -885,6 +1184,7 @@ impl App {
         self.modal = Some(Modal::SlotType(SlotTypeEditor {
             id: None,
             name: String::new(),
+            alias: String::new(),
             counts_as_lesson: true,
             error: None,
             confirm_delete: false,
@@ -899,6 +1199,7 @@ impl App {
         self.modal = Some(Modal::SlotType(SlotTypeEditor {
             id: Some(slot_type.id),
             name: slot_type.name.clone(),
+            alias: slot_type.alias.clone(),
             counts_as_lesson: slot_type.counts_as_lesson,
             error: None,
             confirm_delete: false,
@@ -935,6 +1236,19 @@ impl App {
         let filename = format!("raspisanie-{}.xlsx", Local::now().format("%Y-%m-%d"));
         self.modal = Some(Modal::Export(ExportEditor {
             path: directory.join(filename).display().to_string(),
+            error: None,
+        }));
+    }
+
+    pub(crate) fn open_import(&mut self) {
+        self.modal = Some(Modal::Import(ImportEditor {
+            path: String::new(),
+            department: String::new(),
+            sheet_names: Vec::new(),
+            sheet: None,
+            parsed: None,
+            report: None,
+            imported: false,
             error: None,
         }));
     }
@@ -1003,6 +1317,7 @@ impl App {
             duration: editor.duration.clone(),
             rating: editor.rating.clone(),
             location_id: editor.location_id,
+            subject_id: editor.subject_id,
             topic_number: editor.topic_number.clone(),
             description: editor.description.clone(),
             teacher_ids: editor.selected_teachers.iter().copied().collect(),
@@ -1026,6 +1341,7 @@ impl App {
         validate_subject_draft(&SubjectDraft {
             id: editor.id,
             name: editor.name.clone(),
+            alias: editor.alias.clone(),
         })
     }
 
@@ -1033,6 +1349,7 @@ impl App {
         SlotTypeDraft {
             id: editor.id,
             name: editor.name.clone(),
+            alias: editor.alias.clone(),
             counts_as_lesson: editor.counts_as_lesson,
         }
     }

@@ -2,7 +2,9 @@ use iced::widget::{button, container, row, space, text};
 use iced::{Alignment, Element, Fill};
 
 use crate::app::{App, DictionaryTab, Message};
-use crate::ui::{groups, locations, positions, slot_types, streams, subjects, teachers, theme};
+use crate::ui::{
+    groups, lessons, locations, positions, slot_types, streams, subjects, teachers, theme,
+};
 
 pub fn view(app: &App, tab: DictionaryTab) -> Element<'_, Message> {
     let mut tabs = row![].spacing(4).align_y(Alignment::Center);
@@ -27,6 +29,7 @@ pub fn view(app: &App, tab: DictionaryTab) -> Element<'_, Message> {
         DictionaryTab::Groups => groups::view(app),
         DictionaryTab::Streams => streams::view(app),
         DictionaryTab::Locations => locations::view(app),
+        DictionaryTab::Slots => lessons::view(app),
     };
 
     iced::widget::column![
@@ -69,5 +72,6 @@ fn create_message(tab: DictionaryTab) -> Message {
         DictionaryTab::Groups => Message::OpenNewGroup,
         DictionaryTab::Streams => Message::OpenNewStream,
         DictionaryTab::Locations => Message::OpenNewLocation,
+        DictionaryTab::Slots => Message::OpenNewSlot,
     }
 }

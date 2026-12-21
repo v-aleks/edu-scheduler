@@ -1,5 +1,6 @@
 //! Локальное хранилище на SQLite.
 
+mod importer;
 mod migrations;
 mod repo;
 mod seed;

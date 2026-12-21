@@ -2,11 +2,13 @@
 
 mod dictionaries;
 mod groups;
+mod lessons;
 mod locations;
 mod modal_helpers;
 pub mod modals;
 mod nav;
 mod positions;
+mod reports;
 pub(crate) mod schedule;
 mod slot_types;
 mod streams;
@@ -29,6 +31,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let content: Element<'_, Message> = match app.screen {
         Screen::Calendar => schedule::view(app),
         Screen::Workload => workload::view(app),
+        Screen::Reports => reports::view(app),
         Screen::Dictionaries(tab) => dictionaries::view(app, tab),
     };
 

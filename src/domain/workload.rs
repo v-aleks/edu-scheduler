@@ -141,6 +141,7 @@ mod tests {
         SlotType {
             id,
             name: "Тип".to_string(),
+            alias: String::new(),
             counts_as_lesson: counts,
             created_at: String::new(),
             updated_at: String::new(),
@@ -157,6 +158,7 @@ mod tests {
             duration_minutes: 90,
             rating: None,
             location_id: None,
+            subject_id: None,
             topic_number: String::new(),
             description: String::new(),
             teacher_ids: teachers,

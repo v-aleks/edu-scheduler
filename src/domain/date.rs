@@ -111,6 +111,12 @@ pub fn shift_month(date: NaiveDate, delta: i32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, date.day().min(last_day)).unwrap_or(date)
 }
 
+pub fn month_bounds(date: NaiveDate) -> (NaiveDate, NaiveDate) {
+    let first = NaiveDate::from_ymd_opt(date.year(), date.month(), 1).unwrap_or(date);
+    let last = first + Duration::days(i64::from(days_in_month(date.year(), date.month())) - 1);
+    (first, last)
+}
+
 fn days_in_month(year: i32, month: u32) -> u32 {
     let (next_year, next_month) = if month == 12 {
         (year + 1, 1)
@@ -245,6 +251,18 @@ mod tests {
         assert_eq!(shift_month(date(2024, 2, 29), 1), date(2024, 3, 29));
         assert_eq!(shift_month(date(2026, 1, 15), -1), date(2025, 12, 15));
         assert_eq!(shift_month(date(2026, 12, 15), 1), date(2027, 1, 15));
+    }
+
+    #[test]
+    fn returns_inclusive_month_bounds() {
+        assert_eq!(
+            month_bounds(date(2026, 12, 15)),
+            (date(2026, 12, 1), date(2026, 12, 31))
+        );
+        assert_eq!(
+            month_bounds(date(2024, 2, 10)),
+            (date(2024, 2, 1), date(2024, 2, 29))
+        );
     }
 
     #[test]

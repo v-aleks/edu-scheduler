@@ -139,6 +139,7 @@ pub fn seed_demo(database: &mut Database, today: NaiveDate) -> Result<SeedReport
                 duration_minutes: 90,
                 rating: None,
                 location_id,
+                subject_id: None,
                 topic_number,
                 description: description.to_string(),
                 teacher_ids,
@@ -257,10 +258,12 @@ fn ensure_subject(
     let id = database.save_subject(&ValidatedSubject {
         id: None,
         name: name.to_string(),
+        alias: String::new(),
     })?;
     subjects.push(Subject {
         id,
         name: name.to_string(),
+        alias: String::new(),
         created_at: String::new(),
         updated_at: String::new(),
     });
@@ -376,6 +379,7 @@ fn ensure_slot(
         duration_minutes: candidate.duration_minutes,
         rating: candidate.rating,
         location_id: candidate.location_id,
+        subject_id: candidate.subject_id,
         topic_number: candidate.topic_number,
         description: candidate.description,
         teacher_ids: candidate.teacher_ids,

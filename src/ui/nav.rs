@@ -7,6 +7,7 @@ use crate::ui::theme;
 pub fn view(app: &App) -> Element<'_, Message> {
     let calendar_active = matches!(app.screen, Screen::Calendar);
     let workload_active = matches!(app.screen, Screen::Workload);
+    let reports_active = matches!(app.screen, Screen::Reports);
     let dictionaries_active = matches!(app.screen, Screen::Dictionaries(_));
     let dictionaries_target = match app.screen {
         Screen::Dictionaries(tab) => tab,
@@ -22,6 +23,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             space().width(24),
             nav_button("Расписание", calendar_active, Message::ShowCalendar),
             nav_button("Нагрузка", workload_active, Message::ShowWorkload),
+            nav_button("Отчеты", reports_active, Message::ShowReports),
             nav_button(
                 "Справочники",
                 dictionaries_active,

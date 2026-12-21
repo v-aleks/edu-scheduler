@@ -2,7 +2,8 @@ use std::collections::{BTreeSet, HashSet};
 
 use chrono::NaiveDate;
 
-use crate::domain::date::parse_date_input;
+use crate::domain::date::{format_date_input, parse_date_input};
+use crate::domain::import::canonical_alias;
 use crate::domain::model::{
     Group, GroupId, Location, LocationId, Position, PositionId, Slot, SlotId, SlotType, SlotTypeId,
     Subject, SubjectId, Teacher, TeacherId, Weekday,
@@ -16,6 +17,7 @@ pub const TEACHER_NOTE_MAX: usize = 500;
 pub const SLOT_DESCRIPTION_MAX: usize = 2000;
 pub const SLOT_TOPIC_NUMBER_MAX: usize = 40;
 pub const DICTIONARY_NAME_MAX: usize = 120;
+pub const ALIAS_MAX: usize = 40;
 pub const SLOT_DURATION_HOURS_MAX: u16 = 32;
 pub const RATE_MAX_BP: u32 = 50_000;
 
@@ -237,12 +239,14 @@ pub fn validate_teacher_draft(
 pub struct SubjectDraft {
     pub id: Option<SubjectId>,
     pub name: String,
+    pub alias: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedSubject {
     pub id: Option<SubjectId>,
     pub name: String,
+    pub alias: String,
 }
 
 pub fn validate_subject_draft(draft: &SubjectDraft) -> Result<ValidatedSubject, Vec<String>> {
@@ -257,8 +261,14 @@ pub fn validate_subject_draft(draft: &SubjectDraft) -> Result<ValidatedSubject, 
         ));
     }
 
+    let alias = validated_alias(&draft.alias, &mut errors);
+
     if errors.is_empty() {
-        Ok(ValidatedSubject { id: draft.id, name })
+        Ok(ValidatedSubject {
+            id: draft.id,
+            name,
+            alias: alias.unwrap_or_default(),
+        })
     } else {
         Err(errors)
     }
@@ -268,6 +278,7 @@ pub fn validate_subject_draft(draft: &SubjectDraft) -> Result<ValidatedSubject, 
 pub struct SlotTypeDraft {
     pub id: Option<SlotTypeId>,
     pub name: String,
+    pub alias: String,
     pub counts_as_lesson: bool,
 }
 
@@ -275,17 +286,38 @@ pub struct SlotTypeDraft {
 pub struct ValidatedSlotType {
     pub id: Option<SlotTypeId>,
     pub name: String,
+    pub alias: String,
     pub counts_as_lesson: bool,
 }
 
 pub fn validate_slot_type_draft(draft: &SlotTypeDraft) -> Result<ValidatedSlotType, Vec<String>> {
-    match validate_name(&draft.name, "типа занятия") {
-        Ok(name) => Ok(ValidatedSlotType {
+    let mut errors = Vec::new();
+    let name = validate_name(&draft.name, "типа занятия")
+        .map_err(|error| {
+            errors.push(error);
+        })
+        .ok();
+    let alias = validated_alias(&draft.alias, &mut errors);
+    match name {
+        Some(name) if errors.is_empty() => Ok(ValidatedSlotType {
             id: draft.id,
             name,
+            alias: alias.unwrap_or_default(),
             counts_as_lesson: draft.counts_as_lesson,
         }),
-        Err(error) => Err(vec![error]),
+        _ => Err(errors),
+    }
+}
+
+fn validated_alias(value: &str, errors: &mut Vec<String>) -> Option<String> {
+    let alias = canonical_alias(value);
+    if alias.chars().count() > ALIAS_MAX {
+        errors.push(format!(
+            "Сокращение для импорта не должно быть длиннее {ALIAS_MAX} символов"
+        ));
+        None
+    } else {
+        Some(alias)
     }
 }
 
@@ -389,6 +421,7 @@ pub struct SlotDraft {
     pub duration: String,
     pub rating: String,
     pub location_id: Option<LocationId>,
+    pub subject_id: Option<SubjectId>,
     pub topic_number: String,
     pub description: String,
     pub teacher_ids: Vec<TeacherId>,
@@ -406,6 +439,7 @@ impl Default for SlotDraft {
             duration: "2".to_string(),
             rating: String::new(),
             location_id: None,
+            subject_id: None,
             topic_number: String::new(),
             description: String::new(),
             teacher_ids: Vec::new(),
@@ -424,6 +458,7 @@ pub struct SlotCandidate {
     pub duration_minutes: u16,
     pub rating: Option<u8>,
     pub location_id: Option<LocationId>,
+    pub subject_id: Option<SubjectId>,
     pub topic_number: String,
     pub description: String,
     pub teacher_ids: Vec<TeacherId>,
@@ -437,6 +472,7 @@ impl SlotDraft {
         groups: &[Group],
         slot_types: &[SlotType],
         locations: &[Location],
+        subjects: &[Subject],
     ) -> Result<SlotCandidate, Vec<String>> {
         let mut errors = Vec::new();
         let mut weekday = self.weekday;
@@ -511,6 +547,11 @@ impl SlotDraft {
         {
             errors.push("Выбрано неизвестное место проведения".to_string());
         }
+        if let Some(subject_id) = self.subject_id
+            && !subjects.iter().any(|subject| subject.id == subject_id)
+        {
+            errors.push("Выбрана неизвестная дисциплина".to_string());
+        }
 
         if description.chars().count() > SLOT_DESCRIPTION_MAX {
             errors.push(format!(
@@ -556,6 +597,7 @@ impl SlotDraft {
                     duration_minutes,
                     rating,
                     location_id: self.location_id,
+                    subject_id: self.subject_id,
                     topic_number,
                     description,
                     teacher_ids,
@@ -573,12 +615,20 @@ pub fn validate_slot_draft(
     groups: &[Group],
     slot_types: &[SlotType],
     locations: &[Location],
+    subjects: &[Subject],
 ) -> Result<SlotCandidate, Vec<String>> {
-    draft.validate(teachers, groups, slot_types, locations)
+    draft.validate(teachers, groups, slot_types, locations, subjects)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotConflictKind {
+    Teacher(TeacherId),
+    Group(GroupId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotConflict {
+    pub kind: SlotConflictKind,
     pub message: String,
 }
 
@@ -629,11 +679,8 @@ pub fn find_conflicts(
                 && seen.insert((*teacher_id, slot.id))
             {
                 conflicts.push(SlotConflict {
-                    message: format!(
-                        "{name}: порядок {} в день «{}» уже занят",
-                        candidate.order_index,
-                        candidate.weekday.short_label()
-                    ),
+                    kind: SlotConflictKind::Teacher(*teacher_id),
+                    message: format_teacher_conflict(name, candidate),
                 });
             }
         }
@@ -644,17 +691,44 @@ pub fn find_conflicts(
                 && seen.insert((-*group_id, slot.id))
             {
                 conflicts.push(SlotConflict {
-                    message: format!(
-                        "Группа {name}: порядок {} в день «{}» уже занят",
-                        candidate.order_index,
-                        candidate.weekday.short_label()
-                    ),
+                    kind: SlotConflictKind::Group(*group_id),
+                    message: format_group_conflict(name, candidate),
                 });
             }
         }
     }
 
     conflicts
+}
+
+fn format_teacher_conflict(name: &str, candidate: &SlotCandidate) -> String {
+    match candidate.once_date {
+        Some(date) => format!(
+            "{name}: порядок {} на {} уже занят другим занятием",
+            candidate.order_index,
+            format_date_input(date)
+        ),
+        None => format!(
+            "{name}: порядок {} в повторяющемся дне недели «{}» уже занят другим занятием",
+            candidate.order_index,
+            candidate.weekday.short_label()
+        ),
+    }
+}
+
+fn format_group_conflict(name: &str, candidate: &SlotCandidate) -> String {
+    match candidate.once_date {
+        Some(date) => format!(
+            "Группа {name}: порядок {} на {} уже занят другим занятием",
+            candidate.order_index,
+            format_date_input(date)
+        ),
+        None => format!(
+            "Группа {name}: порядок {} в повторяющемся дне недели «{}» уже занят другим занятием",
+            candidate.order_index,
+            candidate.weekday.short_label()
+        ),
+    }
 }
 
 pub fn validation_message(errors: &[String]) -> String {
@@ -702,6 +776,7 @@ mod tests {
         SlotType {
             id,
             name: "Занятие".to_string(),
+            alias: String::new(),
             counts_as_lesson: true,
             created_at: String::new(),
             updated_at: String::new(),
@@ -718,6 +793,7 @@ mod tests {
             duration_minutes: 90,
             rating: None,
             location_id: Some(1),
+            subject_id: None,
             topic_number: String::new(),
             description: String::new(),
             teacher_ids: teachers,
@@ -737,7 +813,7 @@ mod tests {
             rating: "9".into(),
             ..SlotDraft::default()
         };
-        let errors = draft.validate(&[], &[], &types, &[]).unwrap_err();
+        let errors = draft.validate(&[], &[], &types, &[], &[]).unwrap_err();
         assert!(errors.iter().any(|error| error.contains("Порядок")));
         assert!(errors.iter().any(|error| error.contains("Длительность")));
         assert!(errors.iter().any(|error| error.contains("Рейтинг")));
@@ -748,7 +824,7 @@ mod tests {
             once_date: "01.12.2026".into(),
             ..SlotDraft::default()
         };
-        let candidate = valid.validate(&[], &[], &types, &[]).unwrap();
+        let candidate = valid.validate(&[], &[], &types, &[], &[]).unwrap();
         assert_eq!(candidate.order_index, 1);
         assert_eq!(candidate.rating, Some(5));
         assert_eq!(candidate.duration_minutes, 90);
@@ -763,7 +839,7 @@ mod tests {
             ..SlotDraft::default()
         };
         let errors = draft
-            .validate(&[], &[], &[slot_type(1)], &[location(1)])
+            .validate(&[], &[], &[slot_type(1)], &[location(1)], &[])
             .unwrap_err();
         assert!(errors.iter().any(|error| error.contains("место")));
 
@@ -774,7 +850,7 @@ mod tests {
             ..SlotDraft::default()
         };
         let candidate = draft
-            .validate(&[], &[], &[slot_type(1)], &[location(1)])
+            .validate(&[], &[], &[slot_type(1)], &[location(1)], &[])
             .unwrap();
         assert_eq!(candidate.location_id, Some(1));
     }
@@ -800,7 +876,7 @@ mod tests {
             ..SlotDraft::default()
         };
         let candidate = draft
-            .validate(&teachers, &groups, &[slot_type(1)], &[])
+            .validate(&teachers, &groups, &[slot_type(1)], &[], &[])
             .unwrap();
         let conflicts = find_conflicts(&candidate, &existing, &teachers, &groups);
         assert_eq!(conflicts.len(), 2);
@@ -813,6 +889,16 @@ mod tests {
             conflicts
                 .iter()
                 .any(|conflict| conflict.message.contains("ИС-1"))
+        );
+        assert!(
+            conflicts
+                .iter()
+                .all(|conflict| conflict.message.contains("07.12.2026"))
+        );
+        assert!(
+            conflicts
+                .iter()
+                .all(|conflict| !conflict.message.contains("день «"))
         );
     }
 
@@ -829,7 +915,7 @@ mod tests {
             ..SlotDraft::default()
         };
         let candidate = draft
-            .validate(&teachers, &groups, &[slot_type(1)], &[])
+            .validate(&teachers, &groups, &[slot_type(1)], &[], &[])
             .unwrap();
         assert!(find_conflicts(&candidate, &existing, &teachers, &groups).is_empty());
     }
@@ -849,7 +935,7 @@ mod tests {
             ..SlotDraft::default()
         };
         let candidate = draft
-            .validate(&teachers, &groups, &types, &[location(1)])
+            .validate(&teachers, &groups, &types, &[location(1)], &[])
             .unwrap();
         assert_eq!(candidate.weekday, Weekday::Saturday);
         assert_eq!(candidate.once_date, NaiveDate::from_ymd_opt(2026, 12, 19));
@@ -870,7 +956,7 @@ mod tests {
             ..draft
         };
         let another = another_draft
-            .validate(&teachers, &groups, &types, &[location(1)])
+            .validate(&teachers, &groups, &types, &[location(1)], &[])
             .unwrap();
         let first_one_off = Slot {
             id: 11,
@@ -881,6 +967,7 @@ mod tests {
             duration_minutes: 90,
             rating: None,
             location_id: Some(1),
+            subject_id: None,
             topic_number: String::new(),
             description: String::new(),
             teacher_ids: vec![1],

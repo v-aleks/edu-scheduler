@@ -1,9 +1,12 @@
 use chrono::NaiveDate;
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::{Subscription, Task};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::domain::date::shift_month;
+use crate::domain::date::{parse_date_input, shift_month};
+use crate::domain::import::{import_sheet_names, parse_import_sheet};
+use crate::domain::report::{ReportPeriod, TeacherScope};
 use crate::domain::validation::{
     find_conflicts, validate_group_draft, validate_location_draft, validate_position_draft,
     validate_slot_type_draft, validate_stream_draft, validate_teacher_draft, validation_message,
@@ -11,11 +14,11 @@ use crate::domain::validation::{
 
 use super::App;
 use super::message::{
-    ExportFormMessage, GroupFormMessage, LocationFormMessage, Message, PositionFormMessage,
-    SlotFormMessage, SlotTypeFormMessage, StreamFormMessage, SubjectFormMessage,
-    TeacherFormMessage,
+    ExportFormMessage, GroupFormMessage, ImportFormMessage, LocationFormMessage, Message,
+    PositionFormMessage, SlotFormMessage, SlotTypeFormMessage, StreamFormMessage,
+    SubjectFormMessage, TeacherFormMessage,
 };
-use super::state::{CalendarView, Modal, Screen};
+use super::state::{AuditoriumQuery, CalendarView, LessonTeacherFilter, Modal, Screen};
 
 impl App {
     pub fn subscription(&self) -> Subscription<Message> {
@@ -64,20 +67,41 @@ impl App {
                 self.screen = Screen::Workload;
                 self.modal = None;
             }
+            Message::ShowReports => {
+                self.screen = Screen::Reports;
+                self.modal = None;
+            }
             Message::ShowDictionaries(tab) => {
                 self.screen = Screen::Dictionaries(tab);
                 self.modal = None;
             }
             Message::SetWorkloadYear(year) => self.workload_year = year.clamp(1900, 2200),
+            Message::SelectReportTeacher(id) => {
+                self.report.teacher_id = id.filter(|id| self.teacher(*id).is_some());
+                self.report.error = None;
+            }
+            Message::ReportFromDate(value) => {
+                self.report.from_date = value;
+                self.report.error = None;
+            }
+            Message::ReportToDate(value) => {
+                self.report.to_date = value;
+                self.report.error = None;
+            }
+            Message::ApplyReportFilter => self.apply_report_filter(),
+            Message::ResetReportFilter => {
+                let today = self.today();
+                self.report.reset_to_month(today);
+            }
             Message::OpenNewSlot => self.open_new_slot(None),
             Message::OpenNewSlotFor {
                 weekday,
                 teacher_id,
                 date,
-            } => self.open_new_slot(Some((weekday, Some(teacher_id), Some(date)))),
+            } => self.open_new_slot(Some((weekday, teacher_id, Some(date)))),
             Message::OpenSlot(id) => self.open_slot(id),
             Message::OpenDayCell { teacher_id, date } => {
-                if self.teacher(teacher_id).is_none() {
+                if teacher_id.is_some_and(|teacher_id| self.teacher(teacher_id).is_none()) {
                     self.set_banner("Преподаватель больше не существует");
                 } else {
                     self.modal = Some(Modal::Day(super::state::DayPanel { teacher_id, date }));
@@ -109,14 +133,25 @@ impl App {
             Message::AskDeleteStream(id) => self.ask_delete_stream(id),
             Message::DeleteStream(id) => self.delete_stream(id),
             Message::OpenExport => self.open_export(),
+            Message::OpenImport => self.open_import(),
             Message::OpenNewLocation => self.open_new_location(),
             Message::EditLocation(id) => self.open_location(id),
             Message::AskDeleteLocation(id) => self.ask_delete_location(id),
             Message::DeleteLocation(id) => self.delete_location(id),
+            Message::AskDeleteAllSlots => self.ask_delete_all_slots(),
+            Message::DeleteAllSlots => self.delete_all_slots(),
             Message::CloseModal => self.modal = None,
             Message::DismissBanner => self.banner = None,
             Message::TeacherSearch(value) => self.teacher_search = value,
             Message::SubjectSearch(value) => self.subject_search = value,
+            Message::SetLessonTeacherFilter(filter) => {
+                self.lesson_teacher_filter = match filter {
+                    LessonTeacherFilter::Teacher(id) if self.teacher(id).is_none() => {
+                        LessonTeacherFilter::All
+                    }
+                    filter => filter,
+                };
+            }
             Message::SlotForm(form_message) => self.update_slot_form(form_message),
             Message::TeacherForm(form_message) => self.update_teacher_form(form_message),
             Message::SubjectForm(form_message) => self.update_subject_form(form_message),
@@ -126,6 +161,12 @@ impl App {
             Message::StreamForm(form_message) => self.update_stream_form(form_message),
             Message::LocationForm(form_message) => self.update_location_form(form_message),
             Message::ExportForm(form_message) => self.update_export_form(form_message),
+            Message::ImportFilePicked(path) => self.set_import_file(path),
+            Message::ImportForm(form_message) => {
+                if let Some(task) = self.update_import_form(form_message) {
+                    return task;
+                }
+            }
             Message::RetryStartup => self.retry_boot(),
             Message::Quit => return iced::exit(),
             Message::ScreenshotTick => {
@@ -191,6 +232,65 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+
+    fn apply_report_filter(&mut self) {
+        let mut errors = Vec::new();
+        let from = match parse_date_input(&self.report.from_date) {
+            Ok(Some(date)) => Some(date),
+            Ok(None) => {
+                errors.push("Укажите дату начала периода.".to_string());
+                None
+            }
+            Err(error) => {
+                errors.push(format!("Дата начала: {error}."));
+                None
+            }
+        };
+        let to = match parse_date_input(&self.report.to_date) {
+            Ok(Some(date)) => Some(date),
+            Ok(None) => {
+                errors.push("Укажите дату окончания периода.".to_string());
+                None
+            }
+            Err(error) => {
+                errors.push(format!("Дата окончания: {error}."));
+                None
+            }
+        };
+
+        if let (Some(from), Some(to)) = (from, to)
+            && from > to
+        {
+            errors.push("Дата начала не может быть позже даты окончания.".to_string());
+        }
+        if let Some(id) = self.report.teacher_id
+            && self.teacher(id).is_none()
+        {
+            errors.push("Выбранный преподаватель больше не существует.".to_string());
+        }
+
+        if !errors.is_empty() {
+            self.report.error = Some(errors.join(" "));
+            return;
+        }
+
+        let Some(period) = from
+            .zip(to)
+            .and_then(|(from, to)| ReportPeriod::new(from, to))
+        else {
+            return;
+        };
+        let teacher_scope = self
+            .report
+            .teacher_id
+            .map(TeacherScope::Only)
+            .unwrap_or(TeacherScope::All);
+        self.report.error = None;
+        self.report.applied = AuditoriumQuery {
+            period,
+            teacher_scope,
+        };
     }
 
     fn toggle_control(&mut self, slot_id: i64, date: NaiveDate) {
@@ -259,6 +359,10 @@ impl App {
                 editor.location_id = choice.id;
                 editor.error = None;
             }
+            SlotFormMessage::Subject(choice) => {
+                editor.subject_id = choice.id;
+                editor.error = None;
+            }
             SlotFormMessage::TopicNumber(value) => {
                 editor.topic_number = value;
                 editor.error = None;
@@ -297,6 +401,7 @@ impl App {
             &self.groups,
             &self.slot_types,
             &self.locations,
+            &self.subjects,
         ) {
             Ok(candidate) => candidate,
             Err(errors) => {
@@ -359,6 +464,44 @@ impl App {
                     editor.error = Some(error.to_string());
                     editor.confirm_delete = false;
                 }
+            }
+        }
+    }
+
+    fn ask_delete_all_slots(&mut self) {
+        if self.slots.is_empty() {
+            self.set_banner("В расписании нет занятий для удаления");
+            return;
+        }
+        self.modal = Some(Modal::ConfirmDeleteAllSlots(
+            super::state::ConfirmDeleteAllSlots {
+                count: self.slots.len(),
+            },
+        ));
+    }
+
+    fn delete_all_slots(&mut self) {
+        let Some(Modal::ConfirmDeleteAllSlots(_)) = &self.modal else {
+            return;
+        };
+        let Some(database) = self.db.as_mut() else {
+            self.modal = None;
+            self.set_banner("База данных недоступна");
+            return;
+        };
+        match database.delete_all_slots() {
+            Ok(deleted) => {
+                self.modal = None;
+                self.lesson_teacher_filter = LessonTeacherFilter::All;
+                if let Err(error) = self.reload() {
+                    self.set_banner(error);
+                } else {
+                    self.set_banner(format!("Удалено занятий: {deleted}"));
+                }
+            }
+            Err(error) => {
+                self.modal = None;
+                self.set_banner(format!("Не удалось удалить занятия: {error}"));
             }
         }
     }
@@ -457,6 +600,10 @@ impl App {
                 editor.name = value;
                 editor.error = None;
             }
+            SubjectFormMessage::Alias(value) => {
+                editor.alias = value;
+                editor.error = None;
+            }
             SubjectFormMessage::Save => self.save_subject(),
             SubjectFormMessage::Cancel => self.modal = None,
             SubjectFormMessage::RequestDelete => editor.confirm_delete = true,
@@ -479,6 +626,11 @@ impl App {
         };
         if self.subject_name_exists(&validated.name, validated.id) {
             editor.error = Some("Предмет с таким названием уже существует".to_string());
+            self.modal = Some(Modal::Subject(editor));
+            return;
+        }
+        if self.subject_alias_exists(&validated.alias, validated.id) {
+            editor.error = Some("Предмет с таким сокращением уже существует".to_string());
             self.modal = Some(Modal::Subject(editor));
             return;
         }
@@ -635,6 +787,10 @@ impl App {
                 editor.name = value;
                 editor.error = None;
             }
+            SlotTypeFormMessage::Alias(value) => {
+                editor.alias = value;
+                editor.error = None;
+            }
             SlotTypeFormMessage::CountsAsLesson(value) => {
                 editor.counts_as_lesson = value;
                 editor.error = None;
@@ -661,6 +817,11 @@ impl App {
         };
         if self.slot_type_name_exists(&validated.name, validated.id) {
             editor.error = Some("Тип занятия с таким названием уже существует".to_string());
+            self.modal = Some(Modal::SlotType(editor));
+            return;
+        }
+        if self.slot_type_alias_exists(&validated.alias, validated.id) {
+            editor.error = Some("Тип занятия с таким сокращением уже существует".to_string());
             self.modal = Some(Modal::SlotType(editor));
             return;
         }
@@ -978,6 +1139,189 @@ impl App {
         }
     }
 
+    fn update_import_form(&mut self, message: ImportFormMessage) -> Option<Task<Message>> {
+        if !matches!(self.modal, Some(Modal::Import(_))) {
+            return None;
+        }
+        match message {
+            ImportFormMessage::ChooseFile => Some(Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .add_filter("Книга Excel", &["xlsx", "xls"])
+                        .pick_file()
+                        .await
+                        .map(|file| file.path().to_path_buf())
+                },
+                Message::ImportFilePicked,
+            )),
+            ImportFormMessage::Cancel => {
+                self.modal = None;
+                None
+            }
+            ImportFormMessage::LoadFile => {
+                let Some(Modal::Import(editor)) = &self.modal else {
+                    return None;
+                };
+                let path = editor.path.trim().to_string();
+                if path.is_empty() {
+                    self.set_import_error("Укажите путь к книге .xlsx или .xls");
+                } else {
+                    self.load_import_file(PathBuf::from(path));
+                }
+                None
+            }
+            ImportFormMessage::Path(value) => {
+                let Some(Modal::Import(editor)) = &mut self.modal else {
+                    return None;
+                };
+                if editor.path != value {
+                    editor.path = value;
+                    editor.sheet_names.clear();
+                    editor.sheet = None;
+                }
+                editor.parsed = None;
+                editor.report = None;
+                editor.imported = false;
+                editor.error = None;
+                None
+            }
+            ImportFormMessage::Department(value) => {
+                let Some(Modal::Import(editor)) = &mut self.modal else {
+                    return None;
+                };
+                editor.department = value;
+                editor.parsed = None;
+                editor.report = None;
+                editor.imported = false;
+                editor.error = None;
+                None
+            }
+            ImportFormMessage::Sheet(value) => {
+                let Some(Modal::Import(editor)) = &mut self.modal else {
+                    return None;
+                };
+                editor.sheet = Some(value);
+                editor.parsed = None;
+                editor.report = None;
+                editor.imported = false;
+                editor.error = None;
+                None
+            }
+            ImportFormMessage::Check => {
+                self.check_import();
+                None
+            }
+            ImportFormMessage::Import => {
+                self.commit_import();
+                None
+            }
+        }
+    }
+
+    fn set_import_error(&mut self, message: impl Into<String>) {
+        if let Some(Modal::Import(editor)) = &mut self.modal {
+            editor.error = Some(message.into());
+            editor.parsed = None;
+            editor.report = None;
+            editor.imported = false;
+        }
+    }
+
+    fn load_import_file(&mut self, path: PathBuf) {
+        let Some(Modal::Import(editor)) = &mut self.modal else {
+            return;
+        };
+        editor.path = path.display().to_string();
+        editor.sheet_names.clear();
+        editor.sheet = None;
+        editor.parsed = None;
+        editor.report = None;
+        editor.imported = false;
+        editor.error = None;
+
+        match import_sheet_names(&path) {
+            Ok(names) => {
+                editor.sheet = names.first().cloned();
+                editor.sheet_names = names;
+            }
+            Err(error) => editor.error = Some(error.to_string()),
+        }
+    }
+
+    fn set_import_file(&mut self, path: Option<PathBuf>) {
+        if let Some(path) = path {
+            self.load_import_file(path);
+        }
+    }
+
+    fn check_import(&mut self) {
+        let Some(Modal::Import(editor)) = &self.modal else {
+            return;
+        };
+        let Some(sheet) = editor.sheet.clone() else {
+            self.set_import_error("Сначала выберите лист книги");
+            return;
+        };
+        let path = PathBuf::from(editor.path.trim());
+        let department = editor.department.clone();
+        let parsed = match parse_import_sheet(&path, &sheet, &department) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                self.set_import_error(error.to_string());
+                return;
+            }
+        };
+        let Some(database) = self.db.as_ref() else {
+            self.set_import_error("База данных недоступна");
+            return;
+        };
+        match database.preview_schedule_import(&parsed.lessons) {
+            Ok(report) => {
+                if let Some(Modal::Import(editor)) = &mut self.modal {
+                    editor.parsed = Some(parsed);
+                    editor.report = Some(report);
+                    editor.imported = false;
+                    editor.error = None;
+                }
+            }
+            Err(error) => self.set_import_error(error.to_string()),
+        }
+    }
+
+    fn commit_import(&mut self) {
+        let Some(Modal::Import(editor)) = &self.modal else {
+            return;
+        };
+        if !editor.imported && editor.report.is_some() {
+            let Some(rows) = editor.parsed.as_ref().map(|parsed| parsed.lessons.clone()) else {
+                self.set_import_error("Сначала выполните проверку файла");
+                return;
+            };
+            let result = match self.db.as_mut() {
+                Some(database) => database.import_schedule(&rows),
+                None => {
+                    self.set_import_error("База данных недоступна");
+                    return;
+                }
+            };
+            match result {
+                Ok(report) => {
+                    if let Some(Modal::Import(editor)) = &mut self.modal {
+                        editor.report = Some(report);
+                        editor.imported = true;
+                        editor.error = None;
+                    }
+                    if let Err(error) = self.reload()
+                        && let Some(Modal::Import(editor)) = &mut self.modal
+                    {
+                        editor.error = Some(error);
+                    }
+                }
+                Err(error) => self.set_import_error(error.to_string()),
+            }
+        }
+    }
+
     fn update_location_form(&mut self, message: LocationFormMessage) {
         let Some(Modal::Location(editor)) = &mut self.modal else {
             return;
@@ -1158,6 +1502,7 @@ mod tests {
                 duration_minutes: 90,
                 rating: Some(4),
                 location_id: None,
+                subject_id: None,
                 topic_number: String::new(),
                 description: String::new(),
                 teacher_ids: vec![teacher_id],
@@ -1176,8 +1521,86 @@ mod tests {
         assert_eq!(app.screen, Screen::Dictionaries(DictionaryTab::Groups));
         app.update(Message::ShowWorkload);
         assert_eq!(app.screen, Screen::Workload);
+        app.update(Message::ShowReports);
+        assert_eq!(app.screen, Screen::Reports);
         app.update(Message::ShowCalendar);
         assert_eq!(app.screen, Screen::Calendar);
+    }
+
+    #[test]
+    fn report_filters_apply_only_valid_periods_and_can_be_reset() {
+        use crate::domain::date::{format_date_input, month_bounds};
+
+        let mut app = app();
+        let (month_from, month_to) = month_bounds(app.today());
+        assert_eq!(
+            app.report.applied.teacher_scope,
+            crate::domain::report::TeacherScope::All
+        );
+        assert_eq!(app.report.applied.period.from(), month_from);
+        assert_eq!(app.report.applied.period.to(), month_to);
+
+        app.update(Message::ReportFromDate("01.01.2027".into()));
+        app.update(Message::ReportToDate("31.01.2027".into()));
+        app.update(Message::ApplyReportFilter);
+        assert_eq!(
+            app.report.applied.period.from(),
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()
+        );
+        assert_eq!(
+            app.report.applied.period.to(),
+            NaiveDate::from_ymd_opt(2027, 1, 31).unwrap()
+        );
+        assert!(app.report.error.is_none());
+
+        let applied = app.report.applied;
+        app.update(Message::ReportFromDate("31.01.2027".into()));
+        app.update(Message::ReportToDate("01.01.2027".into()));
+        app.update(Message::ApplyReportFilter);
+        assert_eq!(app.report.applied, applied);
+        assert!(app.report.error.is_some());
+
+        app.update(Message::ReportFromDate("29.02.2027".into()));
+        app.update(Message::ApplyReportFilter);
+        assert_eq!(app.report.applied, applied);
+        assert!(app.report.error.is_some());
+        app.update(Message::ReportFromDate(format_date_input(month_from)));
+        assert!(app.report.error.is_none());
+
+        app.update(Message::ResetReportFilter);
+        assert_eq!(app.report.applied.teacher_scope, TeacherScope::All);
+        assert_eq!(app.report.applied.period.from(), month_from);
+        assert_eq!(app.report.applied.period.to(), month_to);
+        assert_eq!(app.report.from_date, format_date_input(month_from));
+        assert_eq!(app.report.to_date, format_date_input(month_to));
+        assert!(app.report.error.is_none());
+    }
+
+    #[test]
+    fn report_teacher_filter_is_applied_and_reset_after_deletion() {
+        let mut app = app();
+        let teacher_id = add_teacher(&mut app, "Иванов");
+        app.reload().unwrap();
+
+        app.update(Message::SelectReportTeacher(Some(teacher_id)));
+        app.update(Message::ApplyReportFilter);
+        assert_eq!(
+            app.report.applied.teacher_scope,
+            TeacherScope::Only(teacher_id)
+        );
+
+        app.update(Message::ShowReports);
+        app.update(Message::ShowDictionaries(DictionaryTab::Teachers));
+        app.update(Message::ShowReports);
+        assert_eq!(
+            app.report.applied.teacher_scope,
+            TeacherScope::Only(teacher_id)
+        );
+
+        app.update(Message::DeleteTeacher(teacher_id));
+        assert_eq!(app.report.applied.teacher_scope, TeacherScope::All);
+        assert!(app.report.teacher_id.is_none());
+        assert!(app.banner.is_some());
     }
 
     #[test]
@@ -1239,7 +1662,7 @@ mod tests {
 
         app.update(Message::OpenNewSlotFor {
             weekday: Weekday::Monday,
-            teacher_id,
+            teacher_id: Some(teacher_id),
             date: NaiveDate::from_ymd_opt(2026, 11, 16).unwrap(),
         });
         app.update(Message::SlotForm(SlotFormMessage::Save));
@@ -1344,19 +1767,20 @@ mod tests {
         let mut app = app();
         let teacher_id = add_teacher(&mut app, "Иванов");
         app.reload().unwrap();
-        let date = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+        let date = app.today() + chrono::Duration::days(1);
         app.db
             .as_mut()
             .unwrap()
             .save_slot(&SlotCandidate {
                 id: None,
-                weekday: Weekday::Saturday,
+                weekday: Weekday::from_date(date),
                 once_date: Some(date),
                 order_index: 1,
                 type_id: 1,
                 duration_minutes: 90,
                 rating: None,
                 location_id: None,
+                subject_id: None,
                 topic_number: String::new(),
                 description: String::new(),
                 teacher_ids: vec![teacher_id],
@@ -1385,8 +1809,15 @@ mod tests {
         app.update(Message::SlotTypeForm(SlotTypeFormMessage::Name(
             "Лекция".into(),
         )));
+        app.update(Message::SlotTypeForm(SlotTypeFormMessage::Alias(
+            " Л ".into(),
+        )));
         app.update(Message::SlotTypeForm(SlotTypeFormMessage::Save));
-        assert!(app.slot_types.iter().any(|item| item.name == "Лекция"));
+        assert!(
+            app.slot_types
+                .iter()
+                .any(|item| item.name == "Лекция" && item.alias == "л")
+        );
 
         app.update(Message::OpenNewStream);
         app.update(Message::StreamForm(StreamFormMessage::Name("ИТ".into())));
@@ -1422,5 +1853,209 @@ mod tests {
         assert!(matches!(app.modal, Some(Modal::Group(_))));
         app.update(Message::GroupForm(GroupFormMessage::ConfirmDelete));
         assert!(app.groups.is_empty());
+    }
+
+    #[test]
+    fn import_form_previews_and_commits_fixture() {
+        let mut app = app();
+        for name in [
+            "Иванов Иван Иванович",
+            "Петров Пётр Петрович",
+            "Сидоров Сергей Сергеевич",
+        ] {
+            add_teacher(&mut app, name);
+        }
+        app.db
+            .as_mut()
+            .unwrap()
+            .save_subject(&crate::domain::validation::ValidatedSubject {
+                id: None,
+                name: "Теория проектирования".into(),
+                alias: "тпд".into(),
+            })
+            .unwrap();
+        app.db
+            .as_mut()
+            .unwrap()
+            .save_slot_type(&crate::domain::validation::ValidatedSlotType {
+                id: None,
+                name: "Лекция".into(),
+                alias: "л".into(),
+                counts_as_lesson: true,
+            })
+            .unwrap();
+        app.reload().unwrap();
+
+        app.update(Message::OpenImport);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/import-schedule.xlsx")
+            .display()
+            .to_string();
+        app.update(Message::ImportForm(ImportFormMessage::Path(path)));
+        app.update(Message::ImportForm(ImportFormMessage::LoadFile));
+        app.update(Message::ImportForm(ImportFormMessage::Department(
+            "15".into(),
+        )));
+        app.update(Message::ImportForm(ImportFormMessage::Check));
+
+        let Some(Modal::Import(editor)) = &app.modal else {
+            panic!("import modal is open");
+        };
+        assert_eq!(editor.sheet.as_deref(), Some("Расписание"));
+        assert_eq!(editor.sheet_names.len(), 2);
+        assert_eq!(editor.parsed.as_ref().unwrap().matched_rows, 8);
+        assert_eq!(editor.report.as_ref().unwrap().accepted_rows, 5);
+        assert_eq!(app.slots.len(), 0);
+
+        app.update(Message::ImportForm(ImportFormMessage::Import));
+        let Some(Modal::Import(editor)) = &app.modal else {
+            panic!("import report stays open");
+        };
+        assert!(editor.imported);
+        assert_eq!(editor.report.as_ref().unwrap().accepted_rows, 5);
+        assert!(editor.error.is_none());
+        assert_eq!(app.slots.len(), 5);
+        assert_eq!(app.subjects.len(), 2);
+        assert_eq!(app.teachers.len(), 3);
+        assert!(app.slots.iter().all(|slot| slot.subject_id.is_some()));
+    }
+
+    #[test]
+    fn unassigned_slots_open_their_day_panel_and_are_created_without_a_teacher() {
+        let mut app = app();
+        let date = NaiveDate::from_ymd_opt(2027, 1, 11).unwrap();
+        app.db
+            .as_mut()
+            .unwrap()
+            .save_slot(&SlotCandidate {
+                id: None,
+                weekday: Weekday::from_date(date),
+                once_date: Some(date),
+                order_index: 1,
+                type_id: 1,
+                duration_minutes: 90,
+                rating: None,
+                location_id: None,
+                subject_id: None,
+                topic_number: String::new(),
+                description: String::new(),
+                teacher_ids: Vec::new(),
+                group_ids: Vec::new(),
+            })
+            .unwrap();
+        app.reload().unwrap();
+
+        assert_eq!(app.unassigned_slot_count(), 1);
+        assert_eq!(app.unassigned_day_slots(date).len(), 1);
+        assert!(app.teachers.is_empty());
+
+        app.update(Message::OpenDayCell {
+            teacher_id: None,
+            date,
+        });
+        let Some(Modal::Day(panel)) = &app.modal else {
+            panic!("unassigned day panel is open");
+        };
+        assert_eq!(panel.teacher_id, None);
+
+        app.update(Message::OpenNewSlotFor {
+            weekday: Weekday::from_date(date),
+            teacher_id: None,
+            date,
+        });
+        let Some(Modal::Slot(editor)) = &app.modal else {
+            panic!("slot form is open");
+        };
+        assert_eq!(editor.order, "2");
+        assert!(editor.selected_teachers.is_empty());
+
+        app.update(Message::SlotForm(SlotFormMessage::Save));
+        assert!(app.modal.is_none());
+        assert_eq!(app.unassigned_slot_count(), 2);
+        assert!(app.slots.iter().all(|slot| slot.teacher_ids.is_empty()));
+    }
+
+    #[test]
+    fn delete_all_slots_requires_confirmation_and_keeps_dictionaries() {
+        let mut app = app();
+        let teacher_id = add_teacher(&mut app, "Иванов");
+        app.reload().unwrap();
+        let date = NaiveDate::from_ymd_opt(2027, 2, 1).unwrap();
+        add_slot(&mut app, date, 1, teacher_id);
+        app.reload().unwrap();
+        let types = app.slot_types.len();
+
+        app.update(Message::ShowDictionaries(DictionaryTab::Slots));
+        app.update(Message::AskDeleteAllSlots);
+        assert!(matches!(app.modal, Some(Modal::ConfirmDeleteAllSlots(_))));
+        app.update(Message::CloseModal);
+        assert_eq!(app.slots.len(), 1);
+
+        app.update(Message::AskDeleteAllSlots);
+        app.update(Message::DeleteAllSlots);
+        assert!(app.modal.is_none());
+        assert!(app.slots.is_empty());
+        assert!(app.controls.is_empty());
+        assert_eq!(app.teachers.len(), 1);
+        assert_eq!(app.slot_types.len(), types);
+        assert!(
+            app.banner
+                .as_ref()
+                .is_some_and(|banner| banner.text.contains("Удалено занятий: 1"))
+        );
+    }
+
+    #[test]
+    fn lessons_filter_supports_teacher_and_unassigned_choices() {
+        let mut app = app();
+        let first_teacher = add_teacher(&mut app, "Иванов");
+        let second_teacher = add_teacher(&mut app, "Петров");
+        app.reload().unwrap();
+        let first_date = NaiveDate::from_ymd_opt(2027, 2, 1).unwrap();
+        let second_date = NaiveDate::from_ymd_opt(2027, 2, 2).unwrap();
+        let third_date = NaiveDate::from_ymd_opt(2027, 2, 3).unwrap();
+        add_slot(&mut app, first_date, 1, first_teacher);
+        add_slot(&mut app, second_date, 1, second_teacher);
+        app.db
+            .as_mut()
+            .unwrap()
+            .save_slot(&SlotCandidate {
+                id: None,
+                weekday: Weekday::from_date(third_date),
+                once_date: Some(third_date),
+                order_index: 1,
+                type_id: 1,
+                duration_minutes: 90,
+                rating: None,
+                location_id: None,
+                subject_id: None,
+                topic_number: String::new(),
+                description: "Комментарий для карточки".to_string(),
+                teacher_ids: Vec::new(),
+                group_ids: Vec::new(),
+            })
+            .unwrap();
+        app.reload().unwrap();
+
+        app.update(Message::SetLessonTeacherFilter(
+            LessonTeacherFilter::Unassigned,
+        ));
+        let unassigned = app.filtered_slots();
+        assert_eq!(unassigned.len(), 1);
+        assert_eq!(unassigned[0].description, "Комментарий для карточки");
+
+        app.update(Message::SetLessonTeacherFilter(
+            LessonTeacherFilter::Teacher(first_teacher),
+        ));
+        let first = app.filtered_slots();
+        assert_eq!(first.len(), 1);
+        assert!(first[0].has_teacher(first_teacher));
+
+        app.update(Message::SetLessonTeacherFilter(
+            LessonTeacherFilter::Teacher(second_teacher),
+        ));
+        app.update(Message::DeleteTeacher(second_teacher));
+        assert_eq!(app.lesson_teacher_filter, LessonTeacherFilter::All);
+        assert_eq!(app.filtered_slots().len(), 3);
     }
 }

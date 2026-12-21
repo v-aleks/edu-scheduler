@@ -8,6 +8,7 @@ use crate::ui::theme;
 
 const ORDERS: &[&str] = &["1", "2", "3", "4", "5"];
 const RATINGS: &[&str] = &["Без рейтинга", "1", "2", "3", "4", "5"];
+const MODAL_MAX_HEIGHT: f32 = 680.0;
 
 pub fn view<'a>(app: &'a App, editor: &'a SlotEditor) -> Element<'a, Message> {
     let title = if editor.id.is_some() {
@@ -33,6 +34,15 @@ pub fn view<'a>(app: &'a App, editor: &'a SlotEditor) -> Element<'a, Message> {
         Message::SlotForm(FormMessage::Type(slot_type.id))
     })
     .placeholder("Выберите тип")
+    .padding([7, 10])
+    .text_size(13)
+    .width(Fill);
+
+    let subject = pick_list(
+        app.subject_choices(),
+        Some(app.current_subject_choice(editor.subject_id)),
+        |choice| Message::SlotForm(FormMessage::Subject(choice)),
+    )
     .padding([7, 10])
     .text_size(13)
     .width(Fill);
@@ -153,8 +163,9 @@ pub fn view<'a>(app: &'a App, editor: &'a SlotEditor) -> Element<'a, Message> {
     .spacing(10)
     .width(Fill);
 
-    let mut content = iced::widget::column![
+    let fields = iced::widget::column![
         controls,
+        section("Дисциплина", subject.into()),
         text("Занятие проводится только в указанную дату.")
             .size(11)
             .color(theme::MUTED),
@@ -176,28 +187,30 @@ pub fn view<'a>(app: &'a App, editor: &'a SlotEditor) -> Element<'a, Message> {
     .spacing(12)
     .width(Fill);
 
-    if let Some(error) = &editor.error {
-        content = content.push(error_box(error));
-    }
-
-    container(
-        iced::widget::column![
-            header(title),
-            content,
-            actions(
-                editor.id.is_some(),
-                editor.confirm_delete,
-                Message::SlotForm(FormMessage::RequestDelete),
-                Message::SlotForm(FormMessage::ConfirmDelete),
-                Message::SlotForm(FormMessage::CancelDelete),
-                Message::SlotForm(FormMessage::Save),
-            ),
-        ]
+    // Прокручиваются только поля. Заголовок и кнопки остаются на месте,
+    // поэтому сохранение и отмена доступны даже в минимальном окне.
+    let form = scrollable(fields).width(Fill).height(Fill);
+    let mut layout = iced::widget::column![header(title), form]
         .spacing(14)
-        .width(Fill),
-    )
-    .width(Length::Fixed(620.0))
-    .padding(22)
-    .style(theme::modal)
-    .into()
+        .width(Fill)
+        .height(Fill);
+    if let Some(error) = &editor.error {
+        layout = layout.push(error_box(error));
+    }
+    layout = layout.push(actions(
+        editor.id.is_some(),
+        editor.confirm_delete,
+        Message::SlotForm(FormMessage::RequestDelete),
+        Message::SlotForm(FormMessage::ConfirmDelete),
+        Message::SlotForm(FormMessage::CancelDelete),
+        Message::SlotForm(FormMessage::Save),
+    ));
+
+    container(layout)
+        .width(Length::Fixed(620.0))
+        .height(Fill)
+        .max_height(MODAL_MAX_HEIGHT)
+        .padding(22)
+        .style(theme::modal)
+        .into()
 }

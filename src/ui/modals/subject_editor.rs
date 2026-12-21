@@ -25,8 +25,18 @@ pub fn view(editor: &SubjectEditor) -> Element<'_, Message> {
         .on_input(|value| Message::SubjectForm(FormMessage::Name(value)))
         .padding([8, 10])
         .size(13);
+    let alias = text_input("Например, мат", &editor.alias)
+        .on_input(|value| Message::SubjectForm(FormMessage::Alias(value)))
+        .padding([8, 10])
+        .size(13);
 
-    let mut content = iced::widget::column![section("Название", name.into())]
+    let mut content = iced::widget::column![
+        section("Название", name.into()),
+        section("Сокращение для импорта (alias)", alias.into()),
+        text("Необязательно. По этому сокращению дисциплина из XLSX сопоставляется с существующим предметом.")
+            .size(11)
+            .color(theme::MUTED),
+    ]
         .spacing(14)
         .width(Fill);
 
@@ -62,7 +72,7 @@ fn footer(editor: &SubjectEditor) -> Element<'_, Message> {
     if editor.confirm_delete {
         return container(
             row![
-                text("Удалить предмет? Он будет убран у всех преподавателей.")
+                text("Удалить предмет? Он будет убран у преподавателей и занятий.")
                     .size(12)
                     .color(theme::DANGER),
                 space::horizontal(),

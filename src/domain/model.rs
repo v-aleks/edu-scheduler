@@ -13,6 +13,7 @@ pub type LocationId = i64;
 pub struct Subject {
     pub id: SubjectId,
     pub name: String,
+    pub alias: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -30,6 +31,7 @@ pub struct Position {
 pub struct SlotType {
     pub id: SlotTypeId,
     pub name: String,
+    pub alias: String,
     pub counts_as_lesson: bool,
     pub created_at: String,
     pub updated_at: String,
@@ -194,6 +196,7 @@ pub struct Slot {
     pub duration_minutes: u16,
     pub rating: Option<u8>,
     pub location_id: Option<LocationId>,
+    pub subject_id: Option<SubjectId>,
     pub topic_number: String,
     pub description: String,
     pub teacher_ids: Vec<TeacherId>,
@@ -254,6 +257,7 @@ mod tests {
             duration_minutes: 90,
             rating: None,
             location_id: None,
+            subject_id: None,
             topic_number: String::new(),
             description: String::new(),
             teacher_ids: Vec::new(),

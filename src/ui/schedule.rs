@@ -61,6 +61,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let mut date_rows = iced::widget::column![date_header]
         .spacing(0)
         .width(Length::Shrink);
+    let has_unassigned = app.unassigned_slot_count() > 0;
 
     for teacher in &app.teachers {
         let row_height = schedule_row_height(app, teacher, &dates, column_width);
@@ -68,7 +69,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
         let mut date_row = row![].spacing(0).align_y(Alignment::Center);
         for date in &dates {
-            date_row = date_row.push(cell(app, teacher, *date, column_width, row_height));
+            date_row = date_row.push(cell(app, Some(teacher.id), *date, column_width, row_height));
+        }
+        date_rows = date_rows.push(date_row);
+    }
+    if has_unassigned {
+        let row_height = schedule_unassigned_row_height(app, &dates, column_width);
+        teacher_rows = teacher_rows.push(unassigned_teacher_cell(app, row_height));
+        let mut date_row = row![].spacing(0).align_y(Alignment::Center);
+        for date in &dates {
+            date_row = date_row.push(cell(app, None, *date, column_width, row_height));
         }
         date_rows = date_rows.push(date_row);
     }
@@ -82,7 +92,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .height(Length::Shrink);
 
     let grid: Element<'_, Message> =
-        if app.teachers.is_empty() {
+        if app.teachers.is_empty() && !has_unassigned {
             container(
                 iced::widget::column![
                 text("Пока нет преподавателей")
@@ -176,6 +186,10 @@ fn toolbar(app: &App) -> Element<'_, Message> {
                 .padding([7, 12])
                 .style(theme::secondary_button)
                 .on_press(Message::OpenExport),
+            button(text("Импорт Excel").size(12))
+                .padding([7, 12])
+                .style(theme::secondary_button)
+                .on_press(Message::OpenImport),
             button(text("+ Занятие").size(13))
                 .padding([8, 13])
                 .style(theme::primary_button)
@@ -328,14 +342,65 @@ fn teacher_cell<'a>(teacher: &'a Teacher, app: &'a App, height: f32) -> Element<
     .into()
 }
 
+fn unassigned_teacher_cell<'a>(app: &'a App, height: f32) -> Element<'a, Message> {
+    container(
+        row![
+            container(text("!").size(11).font(theme::bold()).color(theme::WHITE))
+                .width(18)
+                .height(18)
+                .center_x(Length::Fixed(18.0))
+                .center_y(Length::Fixed(18.0))
+                .style(|_theme| container::Style {
+                    background: Some(theme::WARNING.into()),
+                    border: Border {
+                        color: theme::WARNING,
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+            iced::widget::column![
+                text("Без преподавателя")
+                    .size(13)
+                    .font(theme::semibold())
+                    .color(theme::TEXT),
+                text(format!("Занятий: {}", app.unassigned_slot_count()))
+                    .size(10)
+                    .color(theme::MUTED),
+            ]
+            .spacing(2)
+            .width(Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fixed(TEACHER_COLUMN_WIDTH))
+    .height(Length::Fixed(height))
+    .padding([0, 10])
+    .align_y(iced::alignment::Vertical::Center)
+    .style(|_theme| container::Style {
+        background: Some(theme::WARNING_SOFT.into()),
+        border: Border {
+            color: theme::BORDER,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
 fn cell<'a>(
     app: &'a App,
-    teacher: &'a Teacher,
+    teacher_id: Option<crate::domain::model::TeacherId>,
     date: NaiveDate,
     width: f32,
     height: f32,
 ) -> Element<'a, Message> {
-    let slots = app.day_slots(teacher.id, date);
+    let slots = match teacher_id {
+        Some(teacher_id) => app.day_slots(teacher_id, date),
+        None => app.unassigned_day_slots(date),
+    };
     let today = date == app.today();
     let weekend = Weekday::from_date(date).is_weekend();
 
@@ -386,10 +451,7 @@ fn cell<'a>(
         },
         ..button::Style::default()
     })
-    .on_press(Message::OpenDayCell {
-        teacher_id: teacher.id,
-        date,
-    })
+    .on_press(Message::OpenDayCell { teacher_id, date })
     .into()
 }
 
@@ -469,20 +531,31 @@ fn schedule_row_height(app: &App, teacher: &Teacher, dates: &[NaiveDate], cell_w
     let mut height = teacher_height.max(62.0);
     for date in dates {
         let slots = app.day_slots(teacher.id, *date);
-        let cell_height = if slots.is_empty() {
-            28.0
-        } else {
-            let chips: f32 = slots
-                .iter()
-                .take(5)
-                .map(|slot| {
-                    let label = format!("{} · {}", slot.order_index, app.slot_group_label(slot));
-                    chip_height(&label, cell_width)
-                })
-                .sum();
-            chips + 3.0 * (slots.len().min(5) as f32 - 1.0) + 8.0
-        };
-        height = height.max(cell_height);
+        height = height.max(slots_cell_height(app, &slots, cell_width));
     }
     height
+}
+
+fn schedule_unassigned_row_height(app: &App, dates: &[NaiveDate], cell_width: f32) -> f32 {
+    let name_capacity = TEACHER_COLUMN_WIDTH - 48.0;
+    let name_lines = wrapped_line_count("Без преподавателя", name_capacity, TEACHER_NAME_FONT);
+    let mut height = (name_lines as f32 * 17.0 + 16.0 + 8.0).max(62.0);
+    for date in dates {
+        let slots = app.unassigned_day_slots(*date);
+        height = height.max(slots_cell_height(app, &slots, cell_width));
+    }
+    height
+}
+
+fn slots_cell_height(app: &App, slots: &[&Slot], cell_width: f32) -> f32 {
+    let visible = slots.len().min(5);
+    if visible == 0 {
+        return 28.0;
+    }
+    let chips: f32 = slots
+        .iter()
+        .take(5)
+        .map(|slot| chip_height(&slot_card_label(app, slot), cell_width))
+        .sum();
+    chips + 3.0 * (visible as f32 - 1.0) + 8.0
 }

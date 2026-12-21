@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::db::migrations::{MigrationError, SCHEMA_VERSION, migrate};
 use crate::domain::date::{format_db_date, parse_db_date};
+use crate::domain::import::{ImportReport, SourceLesson};
 use crate::domain::model::{
     Group, GroupId, Location, LocationId, Position, PositionId, Slot, SlotControl, SlotType,
     SlotTypeId, Stream, StreamId, Subject, SubjectId, Teacher, Weekday,
@@ -169,14 +170,15 @@ impl Database {
     pub fn subjects(&self) -> Result<Vec<Subject>, DbError> {
         let mut statement = self
             .connection
-            .prepare("SELECT id, name, created_at, updated_at FROM subjects")?;
+            .prepare("SELECT id, name, alias, created_at, updated_at FROM subjects")?;
         let mut subjects = statement
             .query_map([], |row| {
                 Ok(Subject {
                     id: row.get(0)?,
                     name: row.get(1)?,
-                    created_at: row.get(2)?,
-                    updated_at: row.get(3)?,
+                    alias: row.get(2)?,
+                    created_at: row.get(3)?,
+                    updated_at: row.get(4)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -216,17 +218,18 @@ impl Database {
     }
 
     pub fn slot_types(&self) -> Result<Vec<SlotType>, DbError> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT id, name, counts_as_lesson, created_at, updated_at FROM slot_types")?;
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, alias, counts_as_lesson, created_at, updated_at FROM slot_types",
+        )?;
         let mut types = statement
             .query_map([], |row| {
                 Ok(SlotType {
                     id: row.get(0)?,
                     name: row.get(1)?,
-                    counts_as_lesson: row.get::<_, i64>(2)? != 0,
-                    created_at: row.get(3)?,
-                    updated_at: row.get(4)?,
+                    alias: row.get(2)?,
+                    counts_as_lesson: row.get::<_, i64>(3)? != 0,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -317,7 +320,8 @@ impl Database {
 
         let mut statement = self.connection.prepare(
             "SELECT id, weekday, order_index, type_id, duration_minutes, rating,
-                    location_id, description, created_at, updated_at, once_date, topic_number
+                    location_id, description, created_at, updated_at, once_date, topic_number,
+                    subject_id
              FROM slots ORDER BY weekday, order_index, id",
         )?;
         let rows = statement.query_map([], |row| {
@@ -334,6 +338,7 @@ impl Database {
                 row.get::<_, String>(9)?,
                 row.get::<_, Option<String>>(10)?,
                 row.get::<_, String>(11)?,
+                row.get::<_, Option<i64>>(12)?,
             ))
         })?;
 
@@ -352,6 +357,7 @@ impl Database {
                 updated_at,
                 once_date,
                 topic_number,
+                subject_id,
             ) = row?;
             let weekday = Weekday::from_number(weekday).ok_or_else(|| {
                 DbError::CorruptData(format!("неизвестный день недели {weekday}"))
@@ -391,6 +397,7 @@ impl Database {
                 duration_minutes,
                 rating,
                 location_id,
+                subject_id,
                 topic_number,
                 description,
                 teacher_ids: teachers.remove(&id).unwrap_or_default(),
@@ -477,8 +484,8 @@ impl Database {
         match subject.id {
             Some(id) => {
                 let changed = self.connection.execute(
-                    "UPDATE subjects SET name = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-                    params![subject.name, id],
+                    "UPDATE subjects SET name = ?1, alias = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
+                    params![subject.name, subject.alias, id],
                 )?;
                 if changed == 0 {
                     return Err(DbError::SubjectNotFound(id));
@@ -487,8 +494,8 @@ impl Database {
             }
             None => {
                 self.connection.execute(
-                    "INSERT INTO subjects (name) VALUES (?1)",
-                    params![subject.name],
+                    "INSERT INTO subjects (name, alias) VALUES (?1, ?2)",
+                    params![subject.name, subject.alias],
                 )?;
                 Ok(self.connection.last_insert_rowid())
             }
@@ -522,9 +529,14 @@ impl Database {
         match slot_type.id {
             Some(id) => {
                 let changed = self.connection.execute(
-                    "UPDATE slot_types SET name = ?1, counts_as_lesson = ?2,
-                     updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
-                    params![slot_type.name, i64::from(slot_type.counts_as_lesson), id],
+                    "UPDATE slot_types SET name = ?1, alias = ?2, counts_as_lesson = ?3,
+                     updated_at = CURRENT_TIMESTAMP WHERE id = ?4",
+                    params![
+                        slot_type.name,
+                        slot_type.alias,
+                        i64::from(slot_type.counts_as_lesson),
+                        id
+                    ],
                 )?;
                 if changed == 0 {
                     return Err(DbError::SlotTypeNotFound(id));
@@ -533,8 +545,12 @@ impl Database {
             }
             None => {
                 self.connection.execute(
-                    "INSERT INTO slot_types (name, counts_as_lesson) VALUES (?1, ?2)",
-                    params![slot_type.name, i64::from(slot_type.counts_as_lesson)],
+                    "INSERT INTO slot_types (name, alias, counts_as_lesson) VALUES (?1, ?2, ?3)",
+                    params![
+                        slot_type.name,
+                        slot_type.alias,
+                        i64::from(slot_type.counts_as_lesson)
+                    ],
                 )?;
                 Ok(self.connection.last_insert_rowid())
             }
@@ -713,8 +729,8 @@ impl Database {
                      SET weekday = ?1, order_index = ?2, type_id = ?3,
                          duration_minutes = ?4, rating = ?5, location_id = ?6,
                          description = ?7, once_date = ?8, topic_number = ?9,
-                         updated_at = CURRENT_TIMESTAMP
-                     WHERE id = ?10",
+                         subject_id = ?10, updated_at = CURRENT_TIMESTAMP
+                     WHERE id = ?11",
                     params![
                         slot.weekday.number(),
                         slot.order_index,
@@ -725,6 +741,7 @@ impl Database {
                         slot.description,
                         slot.once_date.map(format_db_date),
                         slot.topic_number,
+                        slot.subject_id,
                         id
                     ],
                 )?;
@@ -741,8 +758,8 @@ impl Database {
                 transaction.execute(
                     "INSERT INTO slots
                         (weekday, order_index, type_id, duration_minutes, rating, location_id,
-                         description, once_date, topic_number)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                         description, once_date, topic_number, subject_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         slot.weekday.number(),
                         slot.order_index,
@@ -752,7 +769,8 @@ impl Database {
                         slot.location_id,
                         slot.description,
                         slot.once_date.map(format_db_date),
-                        slot.topic_number
+                        slot.topic_number,
+                        slot.subject_id
                     ],
                 )?;
                 transaction.last_insert_rowid()
@@ -790,6 +808,13 @@ impl Database {
         Ok(())
     }
 
+    pub fn delete_all_slots(&mut self) -> Result<usize, DbError> {
+        let transaction = self.connection.transaction()?;
+        let deleted = transaction.execute("DELETE FROM slots", [])?;
+        transaction.commit()?;
+        Ok(deleted)
+    }
+
     pub fn set_slot_control(
         &mut self,
         slot_id: i64,
@@ -808,6 +833,34 @@ impl Database {
             )?;
         }
         Ok(())
+    }
+
+    pub fn preview_schedule_import(&self, rows: &[SourceLesson]) -> Result<ImportReport, DbError> {
+        let catalog = crate::db::importer::ImportCatalog::load(self)?;
+        crate::db::importer::run_import(&self.connection, catalog, false, rows)
+    }
+
+    pub fn import_schedule(&mut self, rows: &[SourceLesson]) -> Result<ImportReport, DbError> {
+        // BEGIN вынесен отдельно, чтобы каталог и планирование читались уже
+        // внутри той же транзакции, которая затем создаёт записи.
+        self.connection.execute_batch("BEGIN IMMEDIATE")?;
+        let result = (|| {
+            let catalog = crate::db::importer::ImportCatalog::load(self)?;
+            crate::db::importer::run_import(&self.connection, catalog, true, rows)
+        })();
+        match result {
+            Ok(report) => {
+                if let Err(error) = self.connection.execute_batch("COMMIT") {
+                    let _ = self.connection.execute_batch("ROLLBACK");
+                    return Err(error.into());
+                }
+                Ok(report)
+            }
+            Err(error) => {
+                let _ = self.connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
     }
 }
 
@@ -858,6 +911,7 @@ mod tests {
             duration_minutes: 90,
             rating: None,
             location_id: None,
+            subject_id: None,
             topic_number: String::new(),
             description: "Алгебра".to_string(),
             teacher_ids,
@@ -922,6 +976,7 @@ mod tests {
             .save_slot_type(&ValidatedSlotType {
                 id: None,
                 name: "Лекция".to_string(),
+                alias: String::new(),
                 counts_as_lesson: true,
             })
             .unwrap();
@@ -954,5 +1009,66 @@ mod tests {
         }
         let database = Database::open(&path).unwrap();
         assert_eq!(database.teachers().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn import_rolls_back_dictionaries_and_rows_after_database_error() {
+        let mut database = Database::open_in_memory().unwrap();
+        database
+            .save_teacher(&teacher("Иванов Иван Иванович"))
+            .unwrap();
+        let parsed = crate::domain::import::parse_import_sheet(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/import-schedule.xlsx"),
+            "Расписание",
+            "15",
+        )
+        .unwrap();
+        let baseline_types = database.slot_types().unwrap().len();
+        database
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER import_must_fail BEFORE INSERT ON slots
+                 BEGIN SELECT RAISE(ABORT, 'искусственная ошибка импорта'); END;",
+            )
+            .unwrap();
+
+        assert!(database.import_schedule(&parsed.lessons).is_err());
+
+        assert!(database.slots().unwrap().is_empty());
+        assert!(database.subjects().unwrap().is_empty());
+        assert!(database.groups().unwrap().is_empty());
+        assert!(database.streams().unwrap().is_empty());
+        assert!(database.locations().unwrap().is_empty());
+        assert_eq!(database.slot_types().unwrap().len(), baseline_types);
+    }
+
+    #[test]
+    fn deleting_all_slots_keeps_dictionaries_and_removes_controls() {
+        let mut database = Database::open_in_memory().unwrap();
+        let teacher = database.save_teacher(&teacher("Иванов")).unwrap();
+        let group = database
+            .save_group(&ValidatedGroup {
+                id: None,
+                name: "ИС-1".to_string(),
+                stream_id: None,
+            })
+            .unwrap();
+        let mut candidate = slot(vec![teacher]);
+        candidate.group_ids = vec![group];
+        let slot_id = database.save_slot(&candidate).unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        database.set_slot_control(slot_id, date, true).unwrap();
+        database.save_slot(&slot(Vec::new())).unwrap();
+        assert_eq!(database.slots().unwrap().len(), 2);
+        assert_eq!(database.slot_controls().unwrap().len(), 1);
+
+        assert_eq!(database.delete_all_slots().unwrap(), 2);
+
+        assert!(database.slots().unwrap().is_empty());
+        assert!(database.slot_controls().unwrap().is_empty());
+        assert_eq!(database.teachers().unwrap().len(), 1);
+        assert_eq!(database.groups().unwrap().len(), 1);
+        assert_eq!(database.slot_types().unwrap().len(), 2);
+        assert_eq!(database.delete_all_slots().unwrap(), 0);
     }
 }

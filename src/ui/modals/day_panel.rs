@@ -8,10 +8,6 @@ use crate::domain::model::Weekday;
 use crate::ui::theme;
 
 pub fn view<'a>(app: &'a App, panel: &'a DayPanel) -> Element<'a, Message> {
-    let Some(teacher) = app.teacher(panel.teacher_id) else {
-        return text("Преподаватель не найден").into();
-    };
-    let slots = app.day_slots(panel.teacher_id, panel.date);
     let weekday = Weekday::from_date(panel.date);
     let date_label = format!(
         "{}, {} {} {}",
@@ -20,6 +16,21 @@ pub fn view<'a>(app: &'a App, panel: &'a DayPanel) -> Element<'a, Message> {
         month_name_genitive(panel.date.month()),
         panel.date.year()
     );
+    let (heading, slots) = match panel.teacher_id {
+        Some(teacher_id) => {
+            let Some(teacher) = app.teacher(teacher_id) else {
+                return text("Преподаватель не найден").into();
+            };
+            (
+                format!("{} — {date_label}", teacher.display_name()),
+                app.day_slots(teacher_id, panel.date),
+            )
+        }
+        None => (
+            format!("Без преподавателя — {date_label}"),
+            app.unassigned_day_slots(panel.date),
+        ),
+    };
 
     let mut list = iced::widget::column![].spacing(8).width(Fill);
     for slot in &slots {
@@ -42,6 +53,11 @@ pub fn view<'a>(app: &'a App, panel: &'a DayPanel) -> Element<'a, Message> {
             .and_then(|id| app.location(id))
             .map(|location| location.name.as_str())
             .unwrap_or("Без места");
+        let subject = slot
+            .subject_id
+            .and_then(|id| app.subject(id))
+            .map(|subject| format!("{} · ", subject.name))
+            .unwrap_or_default();
 
         let control: Element<'_, Message> = if panel.date <= app.today() {
             checkbox(completed)
@@ -81,7 +97,7 @@ pub fn view<'a>(app: &'a App, panel: &'a DayPanel) -> Element<'a, Message> {
                                 .font(theme::semibold())
                                 .color(theme::TEXT),
                             text(format!(
-                                "{slot_type} · {} акад. ч{rating} · {location}{topic}",
+                                "{subject}{slot_type} · {} акад. ч{rating} · {location}{topic}",
                                 ((slot.duration_minutes + 22) / 45).max(1)
                             ))
                             .size(11)
@@ -139,7 +155,7 @@ pub fn view<'a>(app: &'a App, panel: &'a DayPanel) -> Element<'a, Message> {
         iced::widget::column![
             row![
                 iced::widget::column![
-                    text(format!("{} — {}", teacher.display_name(), date_label))
+                    text(heading)
                         .size(17)
                         .font(theme::bold())
                         .color(theme::TEXT),

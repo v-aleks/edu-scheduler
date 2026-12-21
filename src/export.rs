@@ -343,6 +343,7 @@ mod tests {
                 duration_minutes: 90,
                 rating: None,
                 location_id: None,
+                subject_id: None,
                 topic_number: String::new(),
                 description: String::new(),
                 teacher_ids: vec![teacher],

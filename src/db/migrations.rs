@@ -5,7 +5,7 @@ use rusqlite::{Connection, params};
 
 use crate::domain::model::Weekday;
 
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
@@ -344,6 +344,27 @@ pub fn migrate(connection: &mut Connection) -> Result<(), MigrationError> {
         migrate_to_v9(connection)?;
     }
 
+    let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current < 10 {
+        migrate_to_v10(connection)?;
+    }
+
+    Ok(())
+}
+
+fn migrate_to_v10(connection: &mut Connection) -> Result<(), MigrationError> {
+    let transaction = connection.transaction()?;
+    transaction.execute_batch(
+        "ALTER TABLE subjects ADD COLUMN alias TEXT NOT NULL DEFAULT '';
+         CREATE UNIQUE INDEX idx_subjects_alias ON subjects(alias) WHERE alias <> '';
+         ALTER TABLE slot_types ADD COLUMN alias TEXT NOT NULL DEFAULT '';
+         CREATE UNIQUE INDEX idx_slot_types_alias ON slot_types(alias) WHERE alias <> '';
+         ALTER TABLE slots
+           ADD COLUMN subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL;
+         CREATE INDEX idx_slots_subject ON slots(subject_id);",
+    )?;
+    transaction.pragma_update(None, "user_version", 10)?;
+    transaction.commit()?;
     Ok(())
 }
 
@@ -574,7 +595,9 @@ mod tests {
             .execute_batch(
                 "CREATE TABLE slots (id INTEGER PRIMARY KEY, weekday INTEGER, title TEXT NOT NULL DEFAULT '', duration_minutes INTEGER NOT NULL DEFAULT 90);
                  INSERT INTO slots (id, weekday) VALUES (1, 6);
-                 CREATE TABLE teachers (id INTEGER PRIMARY KEY, planning_end_date TEXT);",
+                 CREATE TABLE teachers (id INTEGER PRIMARY KEY, planning_end_date TEXT);
+                 CREATE TABLE subjects (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+                 CREATE TABLE slot_types (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
             )
             .unwrap();
         connection.pragma_update(None, "user_version", 4).unwrap();
@@ -645,5 +668,62 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert!(columns.contains(&"start_minute".to_string()));
+    }
+
+    #[test]
+    fn v10_adds_aliases_subject_link_and_keeps_old_rows() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("PRAGMA foreign_keys = ON;")
+            .unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE subjects (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+                 INSERT INTO subjects (id, name) VALUES (1, 'Математика');
+                 CREATE TABLE slot_types
+                   (id INTEGER PRIMARY KEY, name TEXT NOT NULL, counts_as_lesson INTEGER NOT NULL);
+                 INSERT INTO slot_types (id, name, counts_as_lesson) VALUES (1, 'Лекция', 1);
+                 CREATE TABLE slots (id INTEGER PRIMARY KEY, type_id INTEGER NOT NULL);
+                 INSERT INTO slots (id, type_id) VALUES (1, 1);",
+            )
+            .unwrap();
+
+        migrate_to_v10(&mut connection).unwrap();
+
+        let alias: String = connection
+            .query_row("SELECT alias FROM subjects WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(alias.is_empty());
+        let subject_id: Option<i64> = connection
+            .query_row("SELECT subject_id FROM slots WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(subject_id, None);
+        connection
+            .execute("UPDATE subjects SET alias = 'мат' WHERE id = 1", [])
+            .unwrap();
+        assert!(
+            connection
+                .execute(
+                    "INSERT INTO subjects (name, alias) VALUES ('Другой', 'мат')",
+                    [],
+                )
+                .is_err()
+        );
+        connection
+            .execute("UPDATE slots SET subject_id = 1 WHERE id = 1", [])
+            .unwrap();
+        connection
+            .execute("DELETE FROM subjects WHERE id = 1", [])
+            .unwrap();
+        let subject_id: Option<i64> = connection
+            .query_row("SELECT subject_id FROM slots WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(subject_id, None);
     }
 }
